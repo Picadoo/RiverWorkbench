@@ -1,0 +1,91 @@
+工程目录,工程,方案,状态,原版启动求解,重构版启动求解,配对时刻数,最大水位差_mm,最大分项水位RMSE_mm,最大差值点相对参考水深_pct,说明
+1D Steady Flow Hydraulics/Baxter RAS Mapper/RAS Model,Baxter,p02,仅供诊断,是,是,96,758.1281433,208.8027406,,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/Balde Eagle Creek,BaldEagle,p01,仅供诊断,是,是,150,971.2523438,134.3967768,15.43409881,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/Bridge Hydraulics,beaver,p03,仅供诊断,是,是,1441,82.05080566,21.33343895,2.296322136,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/ContractionExpansionMinorLosses,ContExp,p01,可对照,是,是,102,978.0240234,162.942365,15.6129722,
+1D Unsteady Flow Hydraulics/ContractionExpansionMinorLosses,ContExp,p03,可对照,是,是,78,978.0240234,186.0929667,15.6129722,
+1D Unsteady Flow Hydraulics/ContractionExpansionMinorLosses,ContExp,p04,可对照,是,是,78,978.0240234,186.0929667,15.6129722,
+1D Unsteady Flow Hydraulics/Culvert Hydraulics,Beav_Culvert,p01,仅供诊断,是,是,73,64.8239502,21.49690464,1.839351674,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/Culverts with Flap Gates,CulvertFlap,p01,仅供诊断,是,是,145,587.0246338,505.6324842,,未完整核实侧向结构和涵洞
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p02,超时,是,是,,,,,原版计算超时，未验证溃口过程
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p03,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p04,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p05,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p06,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p07,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p08,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p09,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p10,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Dam Breaching,BaldEagleDamBrk,p11,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+1D Unsteady Flow Hydraulics/Elevation Controled Gates,ElevControledGates,p01,输入受阻,否,是,,,,,原版几何预处理未完成
+1D Unsteady Flow Hydraulics/Inline Structure with Gated Spillways,Inline_3Gates,p01,可对照,是,是,97,138.7296135,37.80196758,1.404920873,
+1D Unsteady Flow Hydraulics/Internal Stage and Flow Boundary Condition,IBStageFlowTest,p01,仅供诊断,是,是,97,138.7296135,37.80196758,1.404920873,边界文件缺少实测水位流量过程
+1D Unsteady Flow Hydraulics/JunctionHydraulics,JunctionHydraulics,p01,仅供诊断,是,是,73,12.01089478,1.585586401,0.3592136386,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/JunctionHydraulics,JunctionHydraulics,p02,仅供诊断,是,是,73,12.01089478,1.585586401,0.3592136386,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/JunctionHydraulics,JunctionHydraulics,p03,可对照,是,是,73,5.718255615,1.068402588,0.1567012569,
+1D Unsteady Flow Hydraulics/JunctionHydraulics,JunctionHydraulics,p04,可对照,是,是,73,5.718255615,1.068402588,0.1567012569,
+1D Unsteady Flow Hydraulics/Lateral Strcuture with Gates,TwoGateGrps,p01,求解失败,是,是,,,,,原版在当前输入下未完成求解
+1D Unsteady Flow Hydraulics/Lateral Structure connected to a River Reach,3Reach_with_Lat,p01,输入受阻,否,是,,,,,原版几何预处理未完成
+1D Unsteady Flow Hydraulics/Lateral Structure Overflow Weir,LatMultXS,p01,可对照,是,是,73,52.02938232,23.31529736,1.56299992,
+1D Unsteady Flow Hydraulics/Lateral Structure with Culverts,LatWeirCulverts,p01,仅供诊断,是,是,73,3179.917529,2084.884916,,未完整核实侧向结构和涵洞
+1D Unsteady Flow Hydraulics/Lateral Structure with Culverts and Gates,Beav_Lateral,p01,仅供诊断,是,是,73,1255.914038,542.8673481,,未完整核实侧向结构和涵洞
+1D Unsteady Flow Hydraulics/Levee Breaching,LeveeBreach,p01,仅供诊断,是,是,865,49.47139893,20.59329608,1.731510827,未验证溃口触发和演化
+1D Unsteady Flow Hydraulics/Mixed Flow Regime,MixedFlow,p02,可对照,是,是,96,107.5329712,3.929579091,14.70455427,
+1D Unsteady Flow Hydraulics/Multiple Reaches with Hydraulic Structures,3ReachUnsteady,p01,仅供诊断,是,是,73,27.37507324,1.763657232,1.106397217,几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/Multiple Reaches with Hydraulic Structures,3ReachUnsteady,p02,可对照,是,是,73,27.37507324,1.763657232,1.106397217,
+1D Unsteady Flow Hydraulics/NavigationDam,ROCK_TEST,p02,可对照,是,是,12394,333.8028809,32.35777158,3.163345181,
+1D Unsteady Flow Hydraulics/NavigationDam,StPaul,p03,求解失败,是,是,,,,,原版计算误差超过容许值，未完成全程
+1D Unsteady Flow Hydraulics/Pumping Station,Pumps,p01,求解失败,是,是,,,,,原版完成，重构版泵站方案运行失败
+1D Unsteady Flow Hydraulics/Pumping Station,Pumps,p02,输入受阻,否,否,,,,,方案起止时间为空，蓄水区边界未转换
+1D Unsteady Flow Hydraulics/Pumping Station with Rules,PumpRule,p03,仅供诊断,是,是,1381,7466.746564,764.4447504,80.11845735,边界文件缺少调度规则，未验证调度规则
+1D Unsteady Flow Hydraulics/Pumping Station with Rules,Pumps,p01,求解失败,是,是,,,,,原版完成，重构版泵站方案运行失败
+1D Unsteady Flow Hydraulics/Rule Operations,Canal,p01,输入受阻,否,否,,,,,找不到 CowHouseCk 河段 1 的 12500 控制点
+1D Unsteady Flow Hydraulics/Rule Operations,RuleAndTimeSeries,p01,输入受阻,否,否,,,,,几何工作文件缺少对应的闸门连接节点
+1D Unsteady Flow Hydraulics/Rule Operations,RulePoolAndLat,p01,输入受阻,否,是,,,,,原版几何预处理未完成
+1D Unsteady Flow Hydraulics/Rule Operations,RuleTimeofDay,p01,仅供诊断,是,是,93,4499.275624,3558.853979,77.22795755,边界文件缺少调度规则，未验证调度规则
+1D Unsteady Flow Hydraulics/Simplified Physical Breaching,BaldEDmbrk,p01,超时,是,是,,,,,原版计算超时，未验证溃口过程
+1D Unsteady Flow Hydraulics/Simplified Physical Breaching,L40_Levee_Outflow_H,p06,输入受阻,否,是,,,,,原版几何预处理未完成
+1D Unsteady Flow Hydraulics/Simplified Physical Breaching,LeveeBreachErosion,p01,仅供诊断,是,是,4321,49.46209717,20.60349446,1.730191061,未验证溃口触发和演化
+1D Unsteady Flow Hydraulics/Storage Area Hydraulic Connection,Beaver_LS_SAConn,p01,仅供诊断,是,是,97,2079.41261,1063.079699,,未验证蓄水区连接，未完整核实侧向结构和涵洞
+1D Unsteady Flow Hydraulics/UngagedAreaInflows,Ungaged_area,p02,仅供诊断,是,是,97,1178.104834,989.948398,25.62297883,边界文件缺少实测水位流量过程，部分 DSS 时序未核实
+1D Unsteady Flow Hydraulics/UngagedAreaInflows,Ungaged_area,p03,仅供诊断,是,是,97,1219.146515,1046.852077,26.24201124,未验证沿程均匀侧向入流
+1D Unsteady Flow Hydraulics/Unsteady Flow Encroachment Analysis,UnsteadyEncroachment,p02,仅供诊断,是,是,120,65.81923828,23.97688427,1.692179291,未核实侵占边界，几何工作文件未完整转换桥梁或涵洞
+1D Unsteady Flow Hydraulics/Unsteady Flow Encroachment Analysis,UnsteadyEncroachment,p03,仅供诊断,是,是,120,46.78319092,23.46484539,1.374071453,未核实侵占边界，几何工作文件未完整转换桥梁或涵洞
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p01,输入受阻,否,否,,,,,转换时未能把侧向入流映射到蓄水区
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p02,输入受阻,否,否,,,,,转换时未能把侧向入流映射到蓄水区
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p03,超时,是,是,,,,,双方计算超时，未验证溃口过程
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p04,输入受阻,否,否,,,,,几何工作文件缺少对应的闸门连接节点
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p05,输入受阻,否,否,,,,,几何工作文件缺少对应的闸门连接节点
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p06,输入受阻,是,是,,,,,降雨 DSS 已复制，原版仍缺降雨数值，重构版超时
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p13,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p15,输入受阻,否,否,,,,,未识别下游边界条件
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p17,输入受阻,否,否,,,,,待从 DSS 转入流量过程，当前边界序列为空
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p18,输入受阻,否,否,,,,,几何工作文件缺少对应的闸门连接节点
+2D Unsteady Flow Hydraulics/BaldEagleCrkMulti2D,BaldEagleDamBrk,p19,输入受阻,否,否,,,,,几何工作文件缺少对应的闸门连接节点
+2D Unsteady Flow Hydraulics/Muncie,Muncie,p01,输入受阻,否,是,,,,,原版几何预处理未完成
+2D Unsteady Flow Hydraulics/Muncie,Muncie,p03,仅供诊断,是,是,289,40.42543945,1.778919687,1.491953202,未验证溃口触发和演化
+2D Unsteady Flow Hydraulics/Muncie,Muncie,p04,仅供诊断,是,是,289,40.42543945,1.778919687,1.491953202,未验证溃口触发和演化
+Applications Guide/Example 17 - Unsteady Flow Application,Diamond,p01,无法对齐,是,是,,,,,断面顺序不同，无法确认输出列对应关系
+Applications Guide/Example 18 - Advanced Inline Structure,InlineStructureE,p01,可对照,是,是,865,69.5864502,23.55013912,1.723573864,
+Applications Guide/Example 19 - Hydrologic Routing - ModPuls,ModPulsRoutingTes,p03,可对照,是,是,102,74.71171875,9.785442409,1.453713558,
+Applications Guide/Example 19 - Hydrologic Routing - ModPuls,ModPulsRoutingTes,p06,可对照,是,是,102,139.5821777,14.77422711,9.883552441,
+Applications Guide/Example 20 - HagerLatWeir,HagerLatWeir,p06,输入受阻,否,是,,,,,原版检查发现堰长与中心线交点不一致，重构求解也失败
+Applications Guide/Example 20 - HagerLatWeir,HagerLatWeir,p07,输入受阻,否,是,,,,,原版检查发现堰长与中心线交点不一致，重构求解也失败
+Applications Guide/Example 20 - HagerLatWeir,HagerLatWeir,p08,输入受阻,否,是,,,,,原版检查发现堰长与中心线交点不一致，重构求解也失败
+Applications Guide/Example 21 - Overflow Gates,Overflow,p01,可对照,是,是,1153,18.25237427,2.803386777,2.152238888,
+Applications Guide/Example 21 - Overflow Gates,Overflow,p02,可对照,是,是,1153,25.60308838,5.284992168,0.740120799,
+Applications Guide/Example 21 - Overflow Gates,Overflow,p03,求解失败,是,是,,,,,原版在当前输入下未完成求解
+Applications Guide/Example 21 - Overflow Gates,Overflow,p04,可对照,是,是,1153,43.32293701,6.265379922,3.569888764,
+Applications Guide/Example 21 - Overflow Gates,Overflow,p05,输入受阻,否,是,,,,,原版未能读取堰闸参数
+Applications Guide/Example 21 - Overflow Gates,Overflow,p06,可对照,是,是,1153,34.03745728,12.98631922,0.7544110393,
+Applications Guide/Example 21 - Overflow Gates,Overflow,p07,可对照,是,是,1153,18.26865234,5.383062082,2.154199675,
+Applications Guide/Example 22 - Groundwater Interflow,BeaverSALeak,p01,可对照,是,是,63,49.6527832,24.06551294,1.568567529,
+Applications Guide/Example 22 - Groundwater Interflow,GroundwaterInterac,p01,可对照,是,是,73,13.096875,4.141805429,,
+Applications Guide/Example 22 - Groundwater Interflow,GroundwaterInterac,p02,仅供诊断,是,是,73,11.98531494,1.735328728,0.5066098131,几何工作文件未完整转换桥梁或涵洞
+Applications Guide/Example 23 - Urban Modeling,OrleansEx,p02,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Applications Guide/Example 24 - Mannings-n-Calibration,Manning'snCalibra,p01,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Applications Guide/Example 24 - Mannings-n-Calibration,Manning'snCalibra,p02,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Applications Guide/Example 24 - Mannings-n-Calibration,Manning'snCalibra,p03,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Applications Guide/Example 24 - Mannings-n-Calibration,Manning'snCalibra,p04,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Applications Guide/Example 24 - Mannings-n-Calibration,Manning'snCalibra,p05,输入受阻,否,是,,,,,原版未能读取堰闸参数，重构求解也失败
+Pipes/Davis,DavisStormSystem,p02,仅供诊断,是,是,217,51173.3183,23570.99505,,原版有缺值。当前仅支持地表向管网进水，未计算回流。

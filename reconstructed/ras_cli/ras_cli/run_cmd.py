@@ -481,6 +481,11 @@ def run_plan(
                     f"RasGeomPreprocess.exe failed (rc={gp_step['returncode']})",
                     exit_code=EXIT_ENGINE, details=gp_step,
                 )
+            if mode in ("unsteady", "unsteadysed"):
+                try:
+                    stager.finalize_unsteady_boundaries(stager_info)
+                except ValueError as exc:
+                    raise RasCliError("INVALID_UNSTEADY_INPUT", str(exc), exit_code=EXIT_VALIDATION) from exc
 
         if mode == "steady":
             f_ext = (p_meta.get("flow_file") or "f01").lower()
@@ -505,6 +510,14 @@ def run_plan(
             steps.append(step)
             if step["returncode"] != 0:
                 for line in step.get("stdout_tail", []):
+                    if line.startswith("Unsupported 2D geometry."):
+                        raise RasCliError("UNSUPPORTED_GEOMETRY", "无法读取该版本的二维网格，请重新生成几何数据。", exit_code=EXIT_VALIDATION)
+                    if line.startswith("No supported river, mesh or pipe geometry"):
+                        raise RasCliError("MISSING_GEOMETRY", "未找到可计算的河道、网格或管网，请检查几何文件。", exit_code=EXIT_VALIDATION)
+                    if line.startswith("This plan requires a restart file."):
+                        raise RasCliError("UNSUPPORTED_RESTART", "此方案要求从重启文件恢复初始状态，当前版本暂不支持。", exit_code=EXIT_VALIDATION)
+                    if line.startswith("No complete hydraulic time series"):
+                        raise RasCliError("INCOMPLETE_RESULTS", "未生成完整的计算结果，请检查网格和边界条件。", exit_code=EXIT_ENGINE)
                     if line.startswith("INVALID_2D_HYDROGRAPH="):
                         step["boundary"] = line.partition("=")[2].strip()
                         raise RasCliError(
@@ -635,6 +648,10 @@ def run_plan(
         "bco_file": str(bco_file) if bco_file else None,
         "steps": steps,
         "metrics": metrics,
+        "warnings": (
+            ["当前管网计算只考虑地表进水，未模拟管内水回流至地表。管网满流后的水位和流量需要独立复核。"]
+            if mode in ("unsteady", "unsteadysed") and stager_info.get("pipe_networks") else []
+        ),
         "validation": {
             "execution": "passed", "outputs": output_validation,
             "numerical": "not_assessed", "parity": "not_assessed",

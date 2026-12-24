@@ -795,10 +795,12 @@ def _populate_unsteady_bcs_from_u(tmp_hdf: Path, u_path: Path, sim_start_attr: s
     existing = set(hdf5_ras.list_hdf_paths(tmp_hdf))
     if "Geometry/GeomPreprocess/Node Info/Node Attributes" not in existing:
         return
-    if any(
+    has_boundaries = any(
         p.startswith("Event Conditions/Unsteady/Boundary Conditions/") and p.count("/") >= 4
         for p in existing
-    ):
+    )
+    # A supplied stage/flow boundary need not include local rainfall.
+    if has_boundaries and not any(b["precip_vals"] for b in bcs_2d):
         return
     bclines: list[tuple[int, str, str]] = []
     node_idx_by_name: dict[str, int] = {}
@@ -903,6 +905,8 @@ def _populate_unsteady_bcs_from_u(tmp_hdf: Path, u_path: Path, sim_start_attr: s
             if b["precip_vals"]:
                 p_path = f"/Event Conditions/Unsteady/Boundary Conditions/Precipitation Hydrographs/2D: {b['sa2d']}"
                 if not h5_exists(fid, p_path):
+                    if b["sa2d"] not in node_idx_by_name:
+                        raise ValueError("降雨过程对应的二维区域不在几何节点表中，请检查区域名称。")
                     dt_d = _interval_days(b["precip_iv"])
                     vals = np.array(b["precip_vals"], dtype=np.float32)
                     arr = np.column_stack([np.arange(len(vals), dtype=np.float32) * np.float32(dt_d), vals])
@@ -910,7 +914,7 @@ def _populate_unsteady_bcs_from_u(tmp_hdf: Path, u_path: Path, sim_start_attr: s
                     _set_i32_attr(did, "Node Index", node_idx)
                     _set_str_attr(did, "Start Date", sim_start_attr)
                     h5.H5Dclose(did)
-            if not (b["bcline"] and b["kind"]):
+            if has_boundaries or not (b["bcline"] and b["kind"]):
                 continue
             bc_id = next((idx for idx, nm, sa in bclines if nm == b["bcline"] and sa == b["sa2d"]), None)
             if bc_id is None:
@@ -4406,6 +4410,33 @@ def _rewrite_b_file(
     b_path.write_bytes(("\r\n".join(out_lines) + "\r\n").encode("latin-1"))
 
 
+def finalize_unsteady_boundaries(staged: dict) -> None:
+    """Resolve local rainfall after geometry preprocessing has built the node table."""
+    src = Path(staged["boundary_source"])
+    if not src.is_file():
+        return
+    text = src.read_text(encoding="latin-1")
+    if re.search(r"(?im)^Use Restart=[ \t]*(?:-?1|true)[ \t]*$", text):
+        raise ValueError("此方案要求从重启文件恢复初始状态，当前版本暂不支持。")
+    if (re.search(r"(?im)^Precipitation Mode=[ \t]*Enable[ \t]*$", text)
+            and re.search(r"(?im)^Met BC=Precipitation\|Mode=[ \t]*Gridded[ \t]*$", text)):
+        raise ValueError("此方案启用了网格降雨，当前版本还不能读取这种降雨输入。")
+    if not staged.get("areas_2d"):
+        return
+    tmp = Path(staged["tmp_hdf"])
+    _populate_unsteady_bcs_from_u(tmp, src, staged["simulation_start"])
+    # Do not treat a partially prepared file as a dry run.
+    paths = set(hdf5_ras.list_hdf_paths(tmp))
+    for block in text.split("Boundary Location=")[1:]:
+        fields = block.splitlines()[0].split(",")
+        area = fields[5].strip() if len(fields) > 5 else ""
+        if not area or not re.search(r"(?m)^Precipitation Hydrograph=[ \t]*[1-9]", block):
+            continue
+        key = "Event Conditions/Unsteady/Boundary Conditions/Precipitation Hydrographs/2D: " + area
+        if key not in paths:
+            raise ValueError("二维区域的降雨过程未写入计算文件，请检查区域名称和几何节点表。")
+
+
 def stage_plan(
     project_dir: Path | str,
     plan_ext: str,
@@ -4870,6 +4901,8 @@ def stage_plan(
         "tmp_hdf": str(tmp_hdf),
         "x_file": str(x_dst),
         "b_file": str(b_dst),
+        "boundary_source": str(flow_dst),
+        "simulation_start": sim_start,
         "areas_2d": areas,
         "pipe_networks": pipe_names,
         "engine": "RasUnsteadySediment.exe" if sext else "RasUnsteady.exe",
