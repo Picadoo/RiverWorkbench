@@ -1,0 +1,3 @@
+# Existing runtime dependency, pinned to a tested Windows environment.
+# Python 3.12 x64 on Windows; vendor HDF5 DLL remains in dist_reconstructed.
+numpy==2.2.4

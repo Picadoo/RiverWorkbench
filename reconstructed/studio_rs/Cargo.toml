@@ -1,0 +1,26 @@
+[package]
+name = "river-workbench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Desktop viewer for river flow models and hydraulic results"
+
+[[bin]]
+name = "river-workbench"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui = "0.31"
+egui_plot = "0.31"
+libloading = "0.8"
+png = "0.18"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#f1f5f9" />
+<title>RiverWorkbench · 交互式时间序列与配对数据浏览器</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f1f5f9;
+  --paper:#ffffff;
+  --surface:#f8fafc;
+  --glass:rgba(255,255,255,0.84);
+  --ink:#0f172a;
+  --ink-soft:#334155;
+  --muted:#64748b;
+  --line:#e2e8f0;
+  --line-strong:#cbd5e1;
+  --accent:#0891b2;
+  --accent-hover:#0e7490;
+  --accent-soft:rgba(8,145,178,0.12);
+  --canvas-bg:#f8fafc;
+  --grid-line:#e2e8f0;
+  --tooltip-bg:rgba(255,255,255,0.96);
+  --shadow:0 8px 30px rgba(15,23,42,0.06);
+  --shadow-sm:0 2px 10px rgba(15,23,42,0.06);
+  --font:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --mono:"Cascadia Code","JetBrains Mono",Consolas,monospace;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0b1120;
+  --paper:#111827;
+  --surface:#1e293b;
+  --glass:rgba(17,24,39,0.84);
+  --ink:#e2e8f0;
+  --ink-soft:#cbd5e1;
+  --muted:#94a3b8;
+  --line:#1f2d42;
+  --line-strong:#334155;
+  --accent:#22d3ee;
+  --accent-hover:#06b6d4;
+  --accent-soft:rgba(34,211,238,0.14);
+  --canvas-bg:#0c1424;
+  --grid-line:rgba(148,163,184,0.11);
+  --tooltip-bg:rgba(15,23,42,0.95);
+  --shadow:0 10px 36px rgba(2,6,23,0.45);
+  --shadow-sm:0 2px 12px rgba(2,6,23,0.35);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13.5px/1.55 var(--font);-webkit-font-smoothing:antialiased;transition:background .18s,color .18s}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+button:disabled{cursor:default;opacity:.4}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shell{max-width:1780px;margin:0 auto;padding:0 24px 28px}
+.topbar{display:flex;align-items:center;gap:18px;padding:16px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;padding-right:18px;border-right:1px solid var(--line-strong)}
+.brand svg{width:32px;height:32px;color:var(--accent)}
+.brand strong{display:block;font-size:14px;letter-spacing:.03em}
+.brand small{display:block;color:var(--muted);font-size:11px;letter-spacing:.06em}
+.title-block{min-width:0;flex:1}
+h1{font-size:21px;font-weight:700;margin:0;letter-spacing:-.02em;overflow-wrap:anywhere}
+.sub{color:var(--muted);font-size:12px;margin-top:3px}
+.topbar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.badge{background:var(--accent-soft);color:var(--accent);padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--accent-soft)}
+.action-btn{border:1px solid var(--line-strong);border-radius:8px;background:var(--paper);color:var(--ink);padding:6px 12px;font-size:12px;font-weight:500;min-height:33px}
+.action-btn:hover:not(:disabled){background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-top:16px}
+.kpi-card{background:var(--glass);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:12px;padding:11px 15px;box-shadow:var(--shadow-sm)}
+.kpi-card .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+.kpi-card .val{font-size:20px;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums}
+.workspace{display:grid;grid-template-columns:360px minmax(0,1fr);gap:18px;margin-top:16px;align-items:start}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow)}
+.panel-head{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.panel-head h2{font-size:14.5px;font-weight:700;margin:0}
+.hint{font-size:11.5px;color:var(--muted)}
+.catalog-controls{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px;background:var(--surface)}
+.search-input{width:100%;padding:7px 11px;border:1px solid var(--line-strong);border-radius:8px;background:var(--paper);color:var(--ink);font-size:12.5px}
+.filter-pills{display:flex;gap:5px;flex-wrap:wrap}
+.filter-pills button{border:1px solid var(--line-strong);border-radius:999px;background:var(--paper);color:var(--muted);padding:3px 9px;font-size:11px;font-weight:600}
+.filter-pills button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.catalog-list{max-height:610px;overflow-y:auto;padding:6px}
+.cat-item{display:flex;align-items:flex-start;gap:8px;padding:8px 9px;border-radius:9px;border:1px solid transparent;cursor:pointer;margin-bottom:3px}
+.cat-item:hover{background:var(--surface)}
+.cat-item.selected{background:var(--accent-soft);border-color:var(--accent)}
+.cat-item.unloaded{opacity:.52;cursor:default}
+.cat-item input{margin-top:3px;accent-color:var(--accent)}
+.cat-meta{min-width:0;flex:1}
+.cat-path{font:11.5px/1.35 var(--mono);word-break:break-all;color:var(--ink)}
+.cat-sub{display:flex;gap:6px;align-items:center;margin-top:3px;font-size:10.5px;color:var(--muted)}
+.type-tag{padding:1px 6px;border-radius:5px;background:var(--surface);border:1px solid var(--line);font-weight:700;color:var(--accent)}
+.plot-area{padding:14px 16px}
+.legend-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--line-strong);font-size:11px;max-width:100%}
+.chip-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+.chip-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px;font-family:var(--mono)}
+.chip button{border:0;background:none;color:var(--muted);padding:0 2px;font-size:13px;line-height:1}
+.chip button:hover{color:var(--ink)}
+.canvas-wrap{position:relative;height:410px;background:var(--canvas-bg);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.canvas-wrap canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+.canvas-wrap canvas:active{cursor:grabbing}
+.tooltip{position:absolute;pointer-events:none;display:none;z-index:8;background:var(--tooltip-bg);backdrop-filter:blur(8px);border:1px solid var(--line-strong);box-shadow:var(--shadow);color:var(--ink);border-radius:9px;padding:9px 12px;font-size:11.5px;line-height:1.65;white-space:pre;max-width:calc(100% - 20px);font-variant-numeric:tabular-nums}
+.plot-footnote{display:flex;justify-content:space-between;gap:10px;margin-top:8px;font-size:11px;color:var(--muted);flex-wrap:wrap}
+.stats-wrap{margin-top:16px;overflow-x:auto}
+table.stats{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+table.stats th,table.stats td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+table.stats th{background:var(--surface);color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}
+table.stats td.mono{font-family:var(--mono);font-size:11px;max-width:340px;overflow:hidden;text-overflow:ellipsis}
+.diag-box{margin-top:14px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:12px;color:var(--muted)}
+@media(max-width:980px){.workspace{grid-template-columns:1fr}.catalog-list{max-height:280px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M4 26L11 16L17 21L25 9L32 15" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 30H32" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".5"/></svg>
+    <div><strong>DSS 数据浏览</strong><small>RiverWorkbench</small></div>
+  </div>
+  <div class="title-block">
+    <h1 id="dssTitle">DSS 数据浏览</h1>
+    <div class="sub" id="dssSub">正在读取记录目录…</div>
+  </div>
+  <div class="topbar-actions">
+    <span class="badge" id="dssVerBadge">DSS</span>
+    <button class="action-btn" id="btnThemeToggle" type="button" title="切换深色/浅色主题">深色模式</button>
+    <button class="action-btn" id="btnExportPng" type="button" title="导出当前图表为 PNG">导出 PNG</button>
+    <button class="action-btn" id="btnExportCsv" type="button" title="导出已选序列为 CSV">导出 CSV</button>
+  </div>
+</header>
+
+<section class="kpi-strip" id="dssKpis" aria-label="DSS 文件统计概览"></section>
+
+<main class="workspace">
+  <aside class="panel" aria-label="DSS 目录侧边栏">
+    <div class="panel-head">
+      <div><h2>记录目录</h2><div class="hint" id="catalogCountHint"></div></div>
+      <button class="action-btn" id="btnClearSel" type="button" style="min-height:28px;padding:3px 9px;font-size:11px">清空选择</button>
+    </div>
+    <div class="catalog-controls">
+      <input id="dssSearchInput" class="search-input" type="search" placeholder="搜索测站、变量或路径名" aria-label="搜索 DSS 路径名" />
+      <div class="filter-pills" id="typeFilterPills" role="group" aria-label="按记录类型筛选"></div>
+    </div>
+    <div class="catalog-list" id="catalogList"></div>
+  </aside>
+
+  <section class="panel" aria-label="多序列交互式绘图面板">
+    <div class="panel-head">
+      <div>
+        <h2 id="plotTitle">记录曲线</h2>
+        <div class="hint" id="plotSubtitle">勾选左侧记录进行多序列叠加对比</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="action-btn" id="btnZoomIn" type="button" style="min-height:28px;padding:3px 9px">+</button>
+        <button class="action-btn" id="btnZoomOut" type="button" style="min-height:28px;padding:3px 9px">−</button>
+        <button class="action-btn" id="btnResetView" type="button" style="min-height:28px;padding:3px 9px" title="重置缩放和平移 (R)">重置视图</button>
+      </div>
+    </div>
+    <div class="plot-area">
+      <div class="legend-chips" id="legendChips"></div>
+      <div class="canvas-wrap">
+        <canvas id="dssPlotCanvas" aria-label="HEC-DSS 多序列交互式曲线图"></canvas>
+        <div class="tooltip" id="dssTooltip"></div>
+      </div>
+      <div class="plot-footnote">
+        <span>滚轮缩放(以光标为中心) · 拖动平移 · 悬停十字准星读数 · R 重置视图</span>
+        <span id="plotModeInfo">就绪</span>
+      </div>
+
+      <div class="stats-wrap">
+        <table class="stats" aria-label="已选序列统计摘要">
+          <thead>
+            <tr><th>路径名</th><th>类型</th><th>单位</th><th>样本数</th><th>有效</th><th>缺失</th><th>最小值</th><th>最大值</th><th>均值</th></tr>
+          </thead>
+          <tbody id="dssStatsBody"></tbody>
+        </table>
+      </div>
+      <div class="diag-box" id="diagBox" hidden></div>
+    </div>
+  </section>
+</main>
+</div>
+<script id="ras-dss-data" type="application/json">__RAS_CLI_DSS_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  const rawEl = document.getElementById("ras-dss-data");
+  const DATA = JSON.parse(rawEl ? rawEl.textContent : "{}");
+  const summary = DATA.summary || {};
+  const catalog = DATA.catalog || [];
+  const seriesList = DATA.series || [];
+  const diagnostics = DATA.diagnostics || [];
+
+  const THEME_STORAGE_KEY = "ras_cli_theme";
+  const btnThemeToggle = document.getElementById("btnThemeToggle");
+  const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+  const PALETTE_LIGHT = ["#0891b2", "#d97706", "#7c3aed", "#059669", "#e11d48", "#2563eb", "#ea580c", "#0d9488"];
+  const PALETTE_DARK = ["#22d3ee", "#fbbf24", "#a78bfa", "#34d399", "#fb7185", "#60a5fa", "#fb923c", "#2dd4bf"];
+
+  function loadInitialTheme() {
+    const docTheme = document.documentElement.getAttribute("data-theme");
+    const explicitTheme = document.documentElement.getAttribute("data-theme-explicit") === "true";
+    if (explicitTheme && (docTheme === "dark" || docTheme === "light")) {
+      return docTheme;
+    }
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "dark" || saved === "light") return saved;
+    } catch (_e) {}
+    return docTheme === "dark" ? "dark" : "light";
+  }
+
+  const state = {
+    theme: loadInitialTheme(),
+    search: "",
+    typeFilter: "ALL",
+    selected: seriesList.length > 0 ? [0] : [],
+    zoomX: 1,
+    zoomY: 1,
+    panX: 0,
+    panY: 0,
+    dragging: false,
+    lastMouse: null,
+    hoverPos: null
+  };
+
+  function getThemeColors() {
+    if (state.theme === "dark") {
+      return {
+        canvasBg: "#0c1424",
+        grid: "rgba(148,163,184,0.12)",
+        axis: "#94a3b8",
+        ink: "#e2e8f0",
+        crosshair: "rgba(34,211,238,0.6)",
+        series: PALETTE_DARK
+      };
+    }
+    return {
+      canvasBg: "#f8fafc",
+      grid: "#e2e8f0",
+      axis: "#64748b",
+      ink: "#0f172a",
+      crosshair: "rgba(8,145,178,0.6)",
+      series: PALETTE_LIGHT
+    };
+  }
+
+  function applyTheme(nextTheme, redraw) {
+    state.theme = nextTheme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    if (btnThemeToggle) {
+      btnThemeToggle.textContent = state.theme === "dark" ? "浅色模式" : "深色模式";
+      btnThemeToggle.setAttribute("aria-pressed", String(state.theme === "dark"));
+    }
+    if (metaThemeColor) metaThemeColor.setAttribute("content", state.theme === "dark" ? "#0b1120" : "#f1f5f9");
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, state.theme); } catch (_e) {}
+    if (redraw) renderPlotAndStats();
+  }
+  applyTheme(state.theme, false);
+  if (btnThemeToggle) btnThemeToggle.addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark", true));
+
+  function fmt(v, d = 3) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    const num = Number(v), fixed = num.toFixed(d);
+    return num !== 0 && Number(fixed) === 0 ? num.toExponential(2) : fixed;
+  }
+
+  // Header & KPI Strip
+  document.getElementById("dssTitle").textContent = summary.file_name || summary.title || "DSS 数据浏览";
+  document.getElementById("dssSub").textContent = `已载入 ${summary.loaded_count || 0} 条可绘图记录${summary.filter ? ` · 筛选条件 ${summary.filter}` : ""}`;
+  document.getElementById("dssVerBadge").textContent = summary.dss_version ? `DSS-${summary.dss_version}` : "DSS";
+
+  const recordNames = {
+    "RTS-F": "等间隔序列（单精度）", "RTS-D": "等间隔序列（双精度）",
+    ITS: "不等间隔序列", PD: "配对数据", Text: "文本", Grid: "网格", Location: "位置", Unknown: "未知类型"
+  };
+  const recordName = type => recordNames[type] || "其他类型";
+  const kpiWrap = document.getElementById("dssKpis");
+  const typeCounts = summary.type_counts || {};
+  const kpiItems = [
+    ["目录总记录", String(summary.record_count || 0)],
+    ["匹配记录", String(summary.matched_count || 0)],
+    ["已加载序列", String(summary.loaded_count || 0)],
+    ...Object.entries(typeCounts).map(([k, v]) => [recordName(k), String(v)])
+  ];
+  for (const [lbl, val] of kpiItems) {
+    const c = document.createElement("div");
+    c.className = "kpi-card";
+    c.innerHTML = `<div class="lbl"></div><div class="val"></div>`;
+    c.querySelector(".lbl").textContent = lbl;
+    c.querySelector(".val").textContent = val;
+    kpiWrap.appendChild(c);
+  }
+
+  const unreadable = new Set(diagnostics.filter(d => d.code === "DSS_RECORD_READ_SKIPPED").map(d => d.source));
+  const unloaded = catalog.filter(item => item.plottable && !item.loaded && !unreadable.has(item.pathname)).length;
+  const notices = [];
+  if (unreadable.size) notices.push(`有 ${unreadable.size} 条记录读取失败，已在目录中标明。`);
+  if (unloaded) notices.push(`还有 ${unloaded} 条曲线未载入。可缩小筛选范围后重新导出。`);
+  if (notices.length) {
+    const diagBox = document.getElementById("diagBox");
+    diagBox.hidden = false;
+    diagBox.textContent = notices.join(" ");
+  }
+
+  // Type filter pills
+  const pillsEl = document.getElementById("typeFilterPills");
+  const allTypes = ["ALL", ...Object.keys(typeCounts)];
+  function renderFilterPills() {
+    pillsEl.innerHTML = "";
+    for (const tp of allTypes) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = tp === "ALL" ? `全部 (${catalog.length})` : `${recordName(tp)} (${typeCounts[tp] || 0})`;
+      b.setAttribute("aria-pressed", String(state.typeFilter === tp));
+      b.addEventListener("click", () => {
+        state.typeFilter = tp;
+        renderFilterPills();
+        renderCatalog();
+      });
+      pillsEl.appendChild(b);
+    }
+  }
+  renderFilterPills();
+
+  // Searchable Catalog Sidebar
+  const searchInput = document.getElementById("dssSearchInput");
+  const catalogListEl = document.getElementById("catalogList");
+  const catalogCountHint = document.getElementById("catalogCountHint");
+
+  function toggleSeries(seriesIdx) {
+    const pos = state.selected.indexOf(seriesIdx);
+    if (pos >= 0) {
+      state.selected.splice(pos, 1);
+    } else {
+      const target = seriesList[seriesIdx];
+      // Keep mixed-kind plot clean: if switching between time_series and paired_data, replace selection
+      if (state.selected.length > 0 && seriesList[state.selected[0]] && target && seriesList[state.selected[0]].kind !== target.kind) {
+        state.selected = [seriesIdx];
+      } else {
+        state.selected.push(seriesIdx);
+      }
+    }
+    resetPlotView(false);
+    renderCatalog();
+    renderPlotAndStats();
+  }
+
+  function renderCatalog() {
+    const needle = state.search.trim().toLowerCase();
+    const filtered = catalog.filter(item => {
+      if (state.typeFilter !== "ALL" && item.record_type !== state.typeFilter) return false;
+      if (needle && !item.pathname.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+    catalogCountHint.textContent = `显示 ${filtered.length} / ${catalog.length} 条`;
+    catalogListEl.innerHTML = "";
+    for (const item of filtered) {
+      const row = document.createElement("div");
+      const isLoaded = item.loaded && item.series_index != null;
+      const isSel = isLoaded && state.selected.includes(item.series_index);
+      row.className = `cat-item${isSel ? " selected" : ""}${!isLoaded ? " unloaded" : ""}`;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = isSel;
+      cb.disabled = !isLoaded;
+      cb.addEventListener("click", ev => {
+        ev.stopPropagation();
+        if (isLoaded) toggleSeries(item.series_index);
+      });
+      const meta = document.createElement("div");
+      meta.className = "cat-meta";
+      const pathEl = document.createElement("div");
+      pathEl.className = "cat-path";
+      pathEl.textContent = item.pathname;
+      const sub = document.createElement("div");
+      sub.className = "cat-sub";
+      const tag = document.createElement("span");
+      tag.className = "type-tag";
+      tag.textContent = recordName(item.record_type);
+      const info = document.createElement("span");
+      if (isLoaded) {
+        const s = seriesList[item.series_index];
+        info.textContent = s.kind === "paired_data"
+          ? `${s.number_curves} 条曲线，每条 ${s.number_ordinates} 个点`
+          : `${s.total_count} 个点${s.units ? " · " + s.units : ""}`;
+      } else {
+        info.textContent = unreadable.has(item.pathname) ? "读取失败" : item.plottable ? "未载入" : "非曲线记录";
+      }
+      sub.append(tag, info);
+      meta.append(pathEl, sub);
+      row.append(cb, meta);
+      if (isLoaded) row.addEventListener("click", () => toggleSeries(item.series_index));
+      catalogListEl.appendChild(row);
+    }
+  }
+  searchInput.addEventListener("input", () => { state.search = searchInput.value; renderCatalog(); });
+  document.getElementById("btnClearSel").addEventListener("click", () => {
+    state.selected = [];
+    renderCatalog();
+    renderPlotAndStats();
+  });
+
+  // Timestamp parser for HEC-DSS date strings (e.g. "01Feb1999 0100" or "09Sep2018 0001")
+  const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  function parseDssStampMs(str) {
+    if (!str) return null;
+    const m = String(str).trim().match(/^(\d{1,2})([A-Za-z]{3})(\d{4})(?:\s+(\d{2}):?(\d{2})(?::?(\d{2}))?)?$/);
+    if (!m) {
+      const parsed = Date.parse(str);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    const day = Number(m[1]), mon = MONTHS[m[2].toLowerCase()], yr = Number(m[3]);
+    const hh = Number(m[4] || 0), mm = Number(m[5] || 0), ss = Number(m[6] || 0);
+    if (mon === undefined) return null;
+    return Date.UTC(yr, mon, day, hh, mm, ss);
+  }
+
+  function prepCanvas(canvas) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(200, Math.floor(rect.width));
+    const h = Math.max(220, Math.floor(rect.height));
+    const pw = Math.floor(w * dpr), ph = Math.floor(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  const plotCanvas = document.getElementById("dssPlotCanvas");
+  const tooltipEl = document.getElementById("dssTooltip");
+  let lastPlotState = null;
+
+  function buildPlotDatasets() {
+    const colors = getThemeColors().series;
+    const datasets = [];
+    const active = state.selected.map(idx => seriesList[idx]).filter(Boolean);
+    if (!active.length) return { mode: "empty", datasets: [], xUnit: "", yUnit: "" };
+    const mode = active[0].kind;
+    let colorIdx = 0;
+    if (mode === "paired_data") {
+      for (const rec of active) {
+        const xs = rec.x || [];
+        const curves = rec.curves || [];
+        for (let c = 0; c < curves.length; c++) {
+          const pts = [];
+          for (let i = 0; i < xs.length; i++) {
+            const xv = xs[i], yv = curves[c][i];
+            if (xv != null && yv != null && Number.isFinite(xv) && Number.isFinite(yv)) {
+              pts.push({ x: xv, y: yv, label: fmt(xv, 2) });
+            }
+          }
+          const name = rec.labels?.curves?.[c];
+          const label = name && !/^curve_\d+$/.test(name) ? name : `曲线 ${c + 1}`;
+          datasets.push({
+            id: `${rec.pathname} · ${label}`,
+            shortLabel: `${rec.parts.b || rec.pathname} · ${label}`,
+            stats: rec.stats?.curves?.[c],
+            unit: rec.units_dep || "",
+            color: colors[colorIdx++ % colors.length],
+            points: pts,
+            rec
+          });
+        }
+      }
+      return { mode, datasets, xUnit: active[0].units_ind || active[0].type_ind || "X", yUnit: active[0].units_dep || active[0].type_dep || "Y" };
+    }
+    // Time-series mode
+    for (const rec of active) {
+      const stamps = rec.timestamps || [];
+      const vals = rec.values || [];
+      const pts = [];
+      for (let i = 0; i < vals.length; i++) {
+        const yv = vals[i];
+        if (yv == null || !Number.isFinite(yv)) {
+          pts.push(null);
+          continue;
+        }
+        const tms = parseDssStampMs(stamps[i]);
+        pts.push({ x: tms != null ? tms : i, y: yv, label: stamps[i] || String(i) });
+      }
+      datasets.push({
+        id: rec.pathname,
+        shortLabel: `${rec.parts.b || ""} / ${rec.parts.c || ""}`.replace(/^ \/ | \/ $/g, "") || rec.pathname,
+        unit: rec.units || "",
+        color: colors[colorIdx++ % colors.length],
+        points: pts,
+        rec
+      });
+    }
+    const units = [...new Set(active.map(r => r.units).filter(Boolean))];
+    return { mode, datasets, xUnit: "时间", yUnit: units.join(" / ") || "数值" };
+  }
+
+  function drawPlot() {
+    const colors = getThemeColors();
+    const { ctx, w, h } = prepCanvas(plotCanvas);
+    ctx.fillStyle = colors.canvasBg;
+    ctx.fillRect(0, 0, w, h);
+
+    const model = buildPlotDatasets();
+    if (!model.datasets.length) {
+      document.getElementById("plotModeInfo").textContent = "";
+      ctx.fillStyle = colors.axis;
+      ctx.font = "13px Segoe UI, Microsoft YaHei, sans-serif";
+      ctx.fillText("请在左侧目录勾选至少一条 DSS 记录以绘制曲线", 22, 38);
+      lastPlotState = null;
+      return;
+    }
+
+    let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+    for (const ds of model.datasets) {
+      for (const pt of ds.points) {
+        if (!pt) continue;
+        if (pt.x < xMin) xMin = pt.x;
+        if (pt.x > xMax) xMax = pt.x;
+        if (pt.y < yMin) yMin = pt.y;
+        if (pt.y > yMax) yMax = pt.y;
+      }
+    }
+    if (!Number.isFinite(xMin) || !Number.isFinite(yMin)) {
+      document.getElementById("plotModeInfo").textContent = "";
+      ctx.fillStyle = colors.axis;
+      ctx.font = "13px Segoe UI, Microsoft YaHei, sans-serif";
+      ctx.fillText("所选记录没有有效数据", 22, 38);
+      lastPlotState = null;
+      return;
+    }
+    if (xMax === xMin) { xMin -= 1; xMax += 1; }
+    const dy = Math.max(1e-6, yMax - yMin);
+    yMin -= dy * 0.08;
+    yMax += dy * 0.08;
+
+    const padL = 62, padR = 20, padT = 22, padB = 34;
+    const plotW = Math.max(40, w - padL - padR);
+    const plotH = Math.max(40, h - padT - padB);
+    const cx = padL + plotW * 0.5, cy = padT + plotH * 0.5;
+
+    const baseX = xv => padL + ((xv - xMin) / (xMax - xMin)) * plotW;
+    const baseY = yv => h - padB - ((yv - yMin) / (yMax - yMin)) * plotH;
+    const toX = xv => cx + (baseX(xv) - cx) * state.zoomX + state.panX;
+    const toY = yv => cy + (baseY(yv) - cy) * state.zoomY + state.panY;
+    const invX = sx => xMin + (((sx - state.panX - cx) / state.zoomX + cx - padL) / plotW) * (xMax - xMin);
+
+    lastPlotState = { model, xMin, xMax, yMin, yMax, padL, padR, padT, padB, plotW, plotH, toX, toY, invX, w, h };
+
+    // Grid & axis labels
+    ctx.strokeStyle = colors.grid;
+    ctx.lineWidth = 0.85;
+    ctx.fillStyle = colors.axis;
+    ctx.font = "10.5px Segoe UI, Microsoft YaHei, sans-serif";
+    for (let g = 0; g <= 5; g++) {
+      const py = padT + (g / 5) * plotH;
+      ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(w - padR, py); ctx.stroke();
+      const yVal = yMax - (((py - state.panY - cy) / state.zoomY + cy - padT) / plotH) * (yMax - yMin);
+      ctx.textAlign = "right";
+      ctx.fillText(fmt(yVal, 2), padL - 7, py + 3);
+    }
+    ctx.textAlign = "center";
+    for (let g = 0; g <= 4; g++) {
+      const px = padL + (g / 4) * plotW;
+      ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, h - padB); ctx.stroke();
+      const xv = invX(px);
+      const lbl = model.mode === "time_series" && Math.abs(xv) > 1e10
+        ? new Date(xv).toISOString().slice(0, 16).replace("T", " ")
+        : fmt(xv, 1);
+      ctx.fillText(lbl, px, h - 10);
+    }
+    ctx.textAlign = "left";
+    ctx.fillText(model.yUnit, 8, 14);
+
+    // Clip & render curves
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, plotW, plotH);
+    ctx.clip();
+
+    for (const ds of model.datasets) {
+      ctx.beginPath();
+      let started = false;
+      for (const pt of ds.points) {
+        if (!pt) { started = false; continue; }
+        const sx = toX(pt.x), sy = toY(pt.y);
+        if (!started) { ctx.moveTo(sx, sy); started = true; } else ctx.lineTo(sx, sy);
+      }
+      ctx.strokeStyle = ds.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      if (model.mode === "paired_data" || ds.points.length <= 60) {
+        ctx.fillStyle = ds.color;
+        for (const pt of ds.points) {
+          if (!pt) continue;
+          ctx.beginPath();
+          ctx.arc(toX(pt.x), toY(pt.y), 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Hover crosshair
+    if (state.hoverPos) {
+      const hx = state.hoverPos.x;
+      if (hx >= padL && hx <= w - padR) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = colors.crosshair;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, h - padB); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+    document.getElementById("plotModeInfo").textContent = `${model.mode === "paired_data" ? "配对数据" : "时间序列"} · ${model.datasets.length} 条曲线 · 缩放 ${state.zoomX.toFixed(2)}x`;
+  }
+
+  function renderPlotAndStats() {
+    const model = buildPlotDatasets();
+    const chipsEl = document.getElementById("legendChips");
+    chipsEl.innerHTML = "";
+    const active = state.selected.map(idx => ({ idx, rec: seriesList[idx] })).filter(x => x.rec);
+    const title = document.getElementById("plotTitle");
+    title.textContent = active.length === 1 ? active[0].rec.pathname : `多序列对比 (${active.length} 条)`;
+    document.getElementById("plotSubtitle").textContent = model.mode === "paired_data"
+      ? `横轴 ${model.xUnit || "单位未注明"} · 纵轴 ${model.yUnit || "单位未注明"}`
+      : `时间序列曲线 (${model.yUnit || "数值"}) · 滚轮缩放/拖动平移`;
+
+    if (!active.length) {
+      title.textContent = "记录曲线";
+      document.getElementById("plotSubtitle").textContent = "在左侧目录选择要查看的记录";
+    }
+    model.datasets.forEach((ds, i) => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const dot = document.createElement("span");
+      dot.className = "chip-dot";
+      dot.style.background = ds.color;
+      const txt = document.createElement("span");
+      txt.className = "chip-text";
+      txt.textContent = ds.shortLabel + (ds.unit ? ` (${ds.unit})` : "");
+      txt.title = ds.id;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.textContent = "×";
+      rm.title = "移除曲线";
+      rm.addEventListener("click", () => {
+        const sIdx = seriesList.indexOf(ds.rec);
+        if (sIdx >= 0) toggleSeries(sIdx);
+      });
+      chip.append(dot, txt, rm);
+      chipsEl.appendChild(chip);
+    });
+
+    const tbody = document.getElementById("dssStatsBody");
+    tbody.innerHTML = "";
+    for (const { rec, id, unit, stats } of model.datasets) {
+      const tr = document.createElement("tr");
+      const st = (rec.kind === "paired_data" ? stats : rec.stats) || {};
+      const cells = [
+        id,
+        recordName(rec.record_type),
+        unit || "—",
+        String(st.count ?? rec.total_count ?? 0),
+        String(st.valid_count ?? 0),
+        String(st.missing_count ?? 0),
+        fmt(st.min, 3),
+        fmt(st.max, 3),
+        fmt(st.mean, 3)
+      ];
+      cells.forEach((val, ci) => {
+        const td = document.createElement("td");
+        if (ci === 0) { td.className = "mono"; td.title = val; }
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    drawPlot();
+  }
+
+  function resetPlotView(redraw = true) {
+    state.zoomX = 1; state.zoomY = 1; state.panX = 0; state.panY = 0;
+    if (redraw) drawPlot();
+  }
+
+  plotCanvas.addEventListener("mousedown", e => { state.dragging = true; state.lastMouse = [e.offsetX, e.offsetY]; });
+  window.addEventListener("mouseup", () => { state.dragging = false; });
+  plotCanvas.addEventListener("mousemove", e => {
+    if (state.dragging && state.lastMouse) {
+      state.panX += e.offsetX - state.lastMouse[0];
+      state.panY += e.offsetY - state.lastMouse[1];
+      state.lastMouse = [e.offsetX, e.offsetY];
+      drawPlot();
+      return;
+    }
+    if (!lastPlotState) return;
+    state.hoverPos = { x: e.offsetX, y: e.offsetY };
+    drawPlot();
+    const { model, invX, w } = lastPlotState;
+    const xTarget = invX(e.offsetX);
+    const lines = [];
+    let headerLabel = "";
+    for (const ds of model.datasets) {
+      let best = null, bestDx = Infinity;
+      for (const pt of ds.points) {
+        if (!pt) continue;
+        const dx = Math.abs(pt.x - xTarget);
+        if (dx < bestDx) { bestDx = dx; best = pt; }
+      }
+      if (best) {
+        if (!headerLabel) headerLabel = best.label;
+        lines.push(`${ds.shortLabel}: ${fmt(best.y, 3)} ${ds.unit}`);
+      }
+    }
+    if (lines.length) {
+      tooltipEl.style.display = "block";
+      tooltipEl.style.left = `${Math.max(8, Math.min(w - 230, e.offsetX + 14))}px`;
+      tooltipEl.style.top = `${Math.max(8, e.offsetY - 10)}px`;
+      tooltipEl.textContent = `${headerLabel}\n${lines.join("\n")}`;
+    } else {
+      tooltipEl.style.display = "none";
+    }
+  });
+  plotCanvas.addEventListener("mouseleave", () => {
+    state.hoverPos = null;
+    tooltipEl.style.display = "none";
+    drawPlot();
+  });
+  plotCanvas.addEventListener("wheel", e => {
+    if (!lastPlotState) return;
+    e.preventDefault();
+    const { padL, padT, plotW, plotH } = lastPlotState;
+    const cx = padL + plotW * 0.5, cy = padT + plotH * 0.5;
+    const mx = e.offsetX, my = e.offsetY;
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    const newZx = Math.max(0.5, Math.min(40, state.zoomX * factor));
+    const newZy = Math.max(0.5, Math.min(40, state.zoomY * factor));
+    state.panX = (mx - cx) - (mx - cx - state.panX) * (newZx / state.zoomX);
+    state.panY = (my - cy) - (my - cy - state.panY) * (newZy / state.zoomY);
+    state.zoomX = newZx;
+    state.zoomY = newZy;
+    drawPlot();
+  }, { passive: false });
+
+  document.getElementById("btnResetView").addEventListener("click", () => resetPlotView(true));
+  document.getElementById("btnZoomIn").addEventListener("click", () => { state.zoomX = Math.min(40, state.zoomX * 1.25); state.zoomY = Math.min(40, state.zoomY * 1.25); drawPlot(); });
+  document.getElementById("btnZoomOut").addEventListener("click", () => { state.zoomX = Math.max(0.5, state.zoomX / 1.25); state.zoomY = Math.max(0.5, state.zoomY / 1.25); drawPlot(); });
+  window.addEventListener("keydown", e => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey) { e.preventDefault(); resetPlotView(true); }
+  });
+
+  // 1-click RFC-4180 CSV & PNG export
+  function csvEscape(v) {
+    if (v === null || v === undefined) return "";
+    const s = String(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  function buildDssCsvContent() {
+    const active = state.selected.map(idx => seriesList[idx]).filter(Boolean);
+    if (!active.length) return "";
+    const rows = [];
+    if (active[0].kind === "paired_data") {
+      const rec = active[0];
+      const header = [rec.labels ? rec.labels.x : "x", ...((rec.labels && rec.labels.curves) || rec.curves.map((_, i) => `curve_${i + 1}`))];
+      rows.push(header.map(csvEscape).join(","));
+      const n = (rec.x || []).length;
+      for (let i = 0; i < n; i++) {
+        rows.push([rec.x[i], ...rec.curves.map(c => c[i])].map(csvEscape).join(","));
+      }
+      return rows.join("\r\n") + "\r\n";
+    }
+    const header = ["timestamp", ...active.map(r => r.pathname)];
+    rows.push(header.map(csvEscape).join(","));
+    const maxLen = Math.max(...active.map(r => (r.values || []).length));
+    for (let i = 0; i < maxLen; i++) {
+      const tsLabel = (active[0].timestamps || [])[i] || String(i);
+      rows.push([tsLabel, ...active.map(r => (r.values || [])[i])].map(csvEscape).join(","));
+    }
+    return rows.join("\r\n") + "\r\n";
+  }
+  document.getElementById("btnExportCsv").addEventListener("click", () => {
+    const csv = buildDssCsvContent();
+    if (!csv) return;
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stem = String(summary.file_name || "dss_export").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    a.href = url;
+    a.download = `${stem}_series.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  document.getElementById("btnExportPng").addEventListener("click", () => {
+    const a = document.createElement("a");
+    const stem = String(summary.file_name || "dss_plot").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    a.href = plotCanvas.toDataURL("image/png");
+    a.download = `${stem}_plot.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+
+  window.addEventListener("resize", drawPlot);
+  renderCatalog();
+  renderPlotAndStats();
+})();
+</script>
+</body>
+</html>
