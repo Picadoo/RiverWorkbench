@@ -6,7 +6,7 @@ module geom_2d_pipe_struct_mod
   private
   public :: run_2d_subgrid_preprocess, run_pipe_preprocess, run_missing_structure_htabs
   public :: pt_in_poly, pt_in_or_on_poly, decimate_curve_2col, eval_pipe_section
-  public :: eval_struct_q, calc_pier_blockage, integrate_br_opening, eval_xs_geom, eval_weir_seg
+  public :: approach_head, box_flow, eval_struct_q, calc_pier_blockage, integrate_br_opening, eval_xs_geom, eval_weir_seg
   public :: interp_1d_f, interp_1d_d, find_bracket_xs, fill_prof_mann, find_name_idx
   public :: sort_unique_f64_fast, build_cell_ve_fast, build_face_table_fast, fill_poly_in_grid
 
@@ -1976,7 +1976,7 @@ contains
         n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
         n_bc, bc_sid, bc_sicd, bc_siocd, &
         n_pr, pr_sid, pr_idx, pr_cnt, &
-        n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
+        n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, cu_cht, cu_scl, cu_mb, &
         n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
         us_dist(i), w_wid(i), w_subm(i), w_minel(i), w_coef(i), br_c(i), br_e(i), &
         ff_pts(i), rc_cnt(i), rc_pts(i), hw_max(i), tw_max(i), q_max(i), &
@@ -2003,7 +2003,7 @@ contains
       n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
       n_bc, bc_sid, bc_sicd, bc_siocd, &
       n_pr, pr_sid, pr_idx, pr_cnt, &
-      n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
+      n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, cu_cht, cu_scl, cu_mb, &
       n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
       us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, &
       n_ff_in, n_rc_in, n_rc_pts_in, hw_max_in, tw_max_in, q_max_in, &
@@ -2016,9 +2016,9 @@ contains
     real(c_float), intent(in) :: prof_data(2,*), pier_data(2,*)
     integer(c_int32_t), intent(in) :: uxi(*), uxc(*), ubi(*), ubc(*), uwi(*), uwc(*), uli(*), ulc(*), &
       dxi(*), dxc(*), umi(*), umc(*), &
-      bc_sid(*), pr_sid(*), pr_idx(*), pr_cnt(*), cu_sid(*), cu_shp(*), cu_bar(*), gt_sid(*), gt_open(*)
+      bc_sid(*), pr_sid(*), pr_idx(*), pr_cnt(*), cu_sid(*), cu_shp(*), cu_bar(*), cu_cht(*), cu_scl(*), gt_sid(*), gt_open(*)
     real(c_float), intent(in) :: bc_sicd(*), bc_siocd(*), &
-      cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
+      cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), cu_mb(*), cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
       gt_wid(*), gt_ht(*), gt_inv(*), gt_oc(*), &
       us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, hw_max_in, tw_max_in, q_max_in, &
       us_lb, us_rb, ds_lb, ds_rb
@@ -2035,6 +2035,8 @@ contains
     real(8) :: op_s(256), op_z_bot(256), op_z_top(256), wr_s(256), wr_z(256)
     integer(c_int32_t), allocatable :: info(:,:)
     real(c_float), allocatable :: vals(:,:), tmp_vals(:,:)
+    integer :: box_id
+    real(8) :: energy_hw, q_bank
     integer :: rc, xs_u, xs_d, p
     logical :: has_ti_us, has_ti_ds, has_ti_uw, has_ti_ub, has_ti_ul
 
@@ -2218,6 +2220,24 @@ contains
     z_max_tw = dble(tw_max_in)
     if (.not. ieee_is_finite(z_max_tw) .or. z_max_tw <= z_min + 0.5d0) z_max_tw = z_max_hw
 
+    ! HDS-5 chart 8 applies to prismatic rectangular barrels with a
+    ! common inlet. A mixed crossing requires a shared headwater solution
+    ! and separate group flow allocation, so retain its existing method.
+    box_id = 0
+    if (index(st_type, 'Culvert') == 1 .and. count(cu_sid(1:n_cu) == sid0) == 1) then
+      do j = 1, n_cu
+        if (cu_sid(j) /= sid0) cycle
+        if (cu_shp(j) /= 2 .or. cu_cht(j) /= 8) cycle
+        if (cu_scl(j) < 1 .or. cu_scl(j) > 3 .or. cu_bar(j) < 1) cycle
+        if (.not. (min(cu_rise(j),cu_span(j),cu_len(j),cu_mt(j)) > 0.0)) cycle
+        if (.not. (min(cu_ent(j),cu_ext(j)) >= 0.0)) cycle
+        ! A different bottom roughness requires composite conveyance.
+        if (cu_mb(j) /= cu_mt(j)) cycle
+        if (.not. ieee_is_finite(cu_usi(j)) .or. .not. ieee_is_finite(cu_dsi(j))) cycle
+        box_id = j
+      end do
+    end if
+
     qmax_use = dble(q_max_in)
     if (.not. ieee_is_finite(qmax_use) .or. qmax_use <= 1.0d-3) then
       qmax_use = eval_struct_q(z_max_hw, z_min, sid0, st_type, g, knn, br_width_eff, &
@@ -2226,10 +2246,18 @@ contains
         z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
         n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
         n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet)
+        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl)
     end if
     qmax_use = max(qmax_use, 10.0d0)
 
+    ! Cluster ordinates below pressurization. Separate the barrel scale
+    ! from the much larger roadway overflow to resolve shallow discharges.
+    q_bank = 0.d0
+    if (box_id > 0) then
+      j = box_id
+      q_bank = cu_bar(j)*dble(cu_rise(j))*dble(cu_span(j))*sqrt(g*dble(cu_rise(j)))
+      if (q_bank >= qmax_use) q_bank = 0.d0
+    end if
     n_curves = 1 + n_rc
     allocate(info(2, n_curves), tmp_vals(2, n_curves * max(n_ff, n_rc_pts)))
     n_tot = 0
@@ -2241,18 +2269,19 @@ contains
       if (k == 1) then
         q_tgt = 0.0d0; hw_mid = z_min
       else
-        ! Smooth non-linear Q spacing matching RAS HTAB distribution
-        q_tgt = qmax_use * (dble(k - 1) / dble(n_ff - 1)) ** 1.35d0
+        q_tgt = structure_ordinate(k, n_ff, qmax_use, q_bank)
         hw_lo = z_min; hw_hi = z_max_hw + 20.0d0
         do p = 1, 36
           hw_mid = 0.5d0 * (hw_lo + hw_hi)
-          q_calc = eval_struct_q(hw_mid, z_min, sid0, st_type, g, knn, br_width_eff, &
+          energy_hw=hw_mid
+          if (box_id > 0) energy_hw=hw_mid+approach_head(np_us,us_s,us_z,hw_mid,q_tgt,g)
+          q_calc = eval_struct_q(energy_hw, z_min, sid0, st_type, g, knn, br_width_eff, &
             np_us, us_s, us_z, us_n, np_ds, ds_s, ds_z, ds_n, &
             n_op_pts, op_s, op_z_bot, op_z_top, n_w_pts, wr_s, wr_z, &
             z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
             n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
             n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet)
+            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl)
           if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
         end do
         hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2273,17 +2302,19 @@ contains
         if (k == 1) then
           q_tgt = 0.0d0; hw_mid = tw_val
         else
-          q_tgt = qmax_use * (dble(k - 1) / dble(n_rc_pts - 1)) ** 1.35d0
+          q_tgt = structure_ordinate(k, n_rc_pts, qmax_use, q_bank)
           hw_lo = tw_val; hw_hi = max(z_max_hw, tw_val) + 25.0d0
           do p = 1, 36
             hw_mid = 0.5d0 * (hw_lo + hw_hi)
-            q_calc = eval_struct_q(hw_mid, tw_val, sid0, st_type, g, knn, br_width_eff, &
+            energy_hw=hw_mid
+            if (box_id > 0) energy_hw=hw_mid+approach_head(np_us,us_s,us_z,hw_mid,q_tgt,g)
+            q_calc = eval_struct_q(energy_hw, tw_val, sid0, st_type, g, knn, br_width_eff, &
               np_us, us_s, us_z, us_n, np_ds, ds_s, ds_z, ds_n, &
               n_op_pts, op_s, op_z_bot, op_z_top, n_w_pts, wr_s, wr_z, &
               z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
               n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
               n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet)
+              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet, box_id, cu_scl)
             if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
           end do
           hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2399,6 +2430,147 @@ contains
     end do
   end subroutine find_bracket_xs
 
+  pure real(8) function structure_ordinate(point, count, qmax, q_bank) result(q)
+    integer, intent(in) :: point, count
+    real(8), intent(in) :: qmax, q_bank
+    real(8) :: fraction
+    fraction = dble(point-1)/dble(count-1)
+    if (q_bank <= 0.d0) then
+      q = qmax*fraction**1.35d0
+    else if (fraction <= 0.5d0) then
+      q = q_bank*(2.d0*fraction)**2
+    else
+      q = q_bank*(qmax/q_bank)**(2.d0*fraction-1.d0)
+    end if
+  end function structure_ordinate
+
+  ! FHWA HDS-5, third edition (2012), Appendix A, Table A.1, chart 8.
+  ! Upstream and downstream depths are measured from their own inverts.
+  real(8) function box_flow(scale, rise, span, length, rough, ke, kx, fall, head, tail, g, knn) result(flow)
+    integer, intent(in) :: scale
+    real(8), intent(in) :: rise, span, length, rough, ke, kx, fall, head, tail, g, knn
+    real(8), parameter :: factors(4,3) = reshape([ &
+        .026d0, 1.d0, .0347d0, .81d0, &
+        .061d0, .75d0, .0400d0, .80d0, &
+        .061d0, .75d0, .0423d0, .82d0], [4,3])
+    real(8) :: k, m, c, y, x, q, qlo, qhi, qscale, h35, h40, yc
+    real(8) :: inlet, outlet, af, pf, slope, ku, lambda
+    integer :: iter
+    flow = 0.d0
+    if (min(head,rise,span,length,g,knn) <= 0.d0 .or. head+fall <= tail) return
+    if (scale < 1 .or. scale > 3) return
+    k=factors(1,scale); m=factors(2,scale); c=factors(3,scale); y=factors(4,scale)
+    af=span*rise
+    pf=2.d0*(span+rise)
+    slope = fall/length
+    ku = merge(1.d0/sqrt(.3048d0),1.d0,g < 15.d0)
+    qscale = af*sqrt(rise)/ku
+    lambda = 2.d0*g*length*(rough/knn)**2/(af/pf)**(4.d0/3.d0)
+    ! Join the critical-energy and submerged polynomial branches.
+    yc=((3.5d0*qscale/span)**2/g)**(1.d0/3.d0)
+    h35=1.5d0*yc/rise+k*3.5d0**m-.5d0*slope
+    h40=c*16.d0+y-.5d0*slope
+    qlo=0.d0
+    qhi=qscale*max(4.d0,sqrt(max(0.d0,(head/rise-y+.5d0*slope)/c)))
+    do iter=1,25
+      q=.5d0*(qlo+qhi)
+      x=q/qscale
+      if (x>=4.d0) then
+        inlet=c*x*x+y-.5d0*slope
+      else if (x>3.5d0) then
+        inlet=h35+(h40-h35)*2.d0*(x-3.5d0)
+      else
+        yc=((q/span)**2/g)**(1.d0/3.d0)
+        inlet=1.5d0*yc/rise+k*x**m-.5d0*slope
+      end if
+      if (inlet*rise>head) then
+        qhi=q
+        cycle
+      end if
+      if (tail>=rise) then
+        outlet=tail-fall+(ke+kx+lambda)*(q/af)**2/(2.d0*g)
+      else
+        if (x>3.5d0) yc=((q/span)**2/g)**(1.d0/3.d0)
+        outlet=barrel_head(q,yc)
+      end if
+      if (outlet>head) then
+        qhi=q
+      else
+        qlo=q
+      end if
+    end do
+    flow=.5d0*(qlo+qhi)
+  contains
+    ! Subcritical standard steps from the outlet, including the friction
+    ! slope on each end. At the crown continue on the pressure branch.
+    real(8) function barrel_head(discharge,crit) result(energy)
+      real(8), intent(in) :: discharge,crit
+      real(8) :: dx,depth,lo,hi,ac,pc,vh,sf,sf0,vf,full_sf,base,goal,v0,loss
+      integer :: j,step,nstep
+      vf=(discharge/af)**2/(2.d0*g)
+      full_sf=lambda*vf/length
+      if (crit>=rise) then
+        energy=rise-fall+(1.d0+ke+lambda)*vf
+        return
+      end if
+      depth=max(tail,crit)
+      ac=span*depth; pc=span+2.d0*depth
+      v0=(discharge/ac)**2/(2.d0*g)
+      sf0=(rough*discharge/(knn*ac))**2/(ac/pc)**(4.d0/3.d0)
+      energy=max(depth+v0,tail+kx*v0)-fall
+      nstep=max(4,min(40,ceiling(length/rise)))
+      dx=length/nstep
+      do step=1,nstep
+        base=-fall+step*dx*slope
+        goal=energy+.5d0*dx*sf0
+        if (base+rise+vf <= goal+.5d0*dx*full_sf) then
+          energy=energy+(nstep+1-step)*dx*full_sf+ke*vf
+          return
+        end if
+        lo=crit; hi=rise
+        do j=1,17
+          depth=.5d0*(lo+hi)
+          ac=span*depth; pc=span+2.d0*depth
+          vh=(discharge/ac)**2/(2.d0*g)
+          sf=(rough*discharge/(knn*ac))**2/(ac/pc)**(4.d0/3.d0)
+          loss=goal+.5d0*dx*sf
+          if (base+depth+vh>loss) then
+            hi=depth
+          else
+            lo=depth
+          end if
+        end do
+        energy=base+depth+vh
+        sf0=sf
+      end do
+      energy=energy+ke*vh
+    end function barrel_head
+  end function box_flow
+
+
+  ! Subcritical approach velocity head. The bound is the critical
+  ! velocity head A/(2*T), using the actual wetted top width.
+  real(8) function approach_head(n, s, z, stage, q, g) result(vh)
+    integer, intent(in) :: n
+    real(8), intent(in) :: s(*), z(*), stage, q, g
+    real(8) :: h0,h1,dx,area,width
+    integer :: i
+    vh=0.d0
+    if (g<=0.d0 .or. n<2) return
+    area=0.d0
+    width=0.d0
+    do i=1,n-1
+      h0=stage-z(i)
+      h1=stage-z(i+1)
+      if (max(h0,h1)<=0.d0) cycle
+      dx=max(0.d0,s(i+1)-s(i))
+      if (min(h0,h1)<0.d0) dx=dx*max(h0,h1)/abs(h1-h0)
+      area=area+0.5d0*dx*(max(h0,0.d0)+max(h1,0.d0))
+      width=width+dx
+    end do
+    if (min(area,width)>0.d0) vh=min((q/area)**2/g,area/width)*.5d0
+  end function approach_head
+
   !> Evaluate total structure discharge (bridge opening, weir overflow, culvert
   !> groups, and open gates) for headwater `hw` and tailwater `tw`.
   real(8) function eval_struct_q(hw, tw, sid0, st_type, g, knn, w_eff, &
@@ -2407,7 +2579,10 @@ contains
       z_low_cord, z_weir_min, c_weir, max_subm, cd_pres, ke_br, &
       n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
       n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free, inlet_coef)
+      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free, inlet_coef, box_id, cu_scl)
+    integer, optional, intent(in) :: box_id
+    integer(c_int32_t), optional, intent(in) :: cu_scl(*)
+    integer :: active_box
     real(8), optional, intent(in) :: inlet_coef
     real(8) :: cd_up
     real(8), intent(in) :: hw, tw, g, knn, w_eff, z_low_cord, z_weir_min, c_weir, max_subm, cd_pres, ke_br
@@ -2421,7 +2596,7 @@ contains
       gt_wid(*), gt_ht(*), gt_inv(*), gt_oc(*)
 
     real(8) :: q_op, q_weir, q_culv, q_gate, area_op, wp_op, tw_op, dh, h_sub, area_us, K_us, area_ds, K_ds
-    real(8) :: sub_r, sub_f, r_h, area_c, wp_c, tw_c, ke, kf, q_in, q_out, h_c
+    real(8) :: sub_r, sub_f, area_c, h_c, tail, wp_c, tw_c, r_h, ke, kf, q_in, q_out
     real(8) :: z_bot_min, ws_lo, ws_hi, ws_c, ec, area_p, wp_p, tw_p
     integer :: i, j, nb, k_it
     logical :: is_bridge
@@ -2499,11 +2674,18 @@ contains
       if (w_eff < 0.0d0) q_op = 0.0d0
     end if
 
+    active_box = 0
+    if (present(box_id) .and. present(cu_scl)) active_box = box_id
+
     ! 2. Roadway / Inline / Lateral Weir Overflow
     q_weir = 0.0d0
     if (n_w_pts >= 2 .and. hw > z_weir_min) then
       do i = 1, n_w_pts - 1
-        call eval_weir_seg(wr_s(i), wr_z(i), wr_s(i+1), wr_z(i+1), hw, tw, c_weir, max_subm, is_free, h_sub)
+        if (active_box > 0) then
+          call culvert_weir_seg(wr_s(i), wr_z(i), wr_s(i+1), wr_z(i+1), hw, tw, c_weir, max_subm, is_free, h_sub)
+        else
+          call eval_weir_seg(wr_s(i), wr_z(i), wr_s(i+1), wr_z(i+1), hw, tw, c_weir, max_subm, is_free, h_sub)
+        end if
         q_weir = q_weir + h_sub
       end do
     else if (hw > z_weir_min .and. w_eff > 0.0d0) then
@@ -2516,13 +2698,20 @@ contains
       q_weir = sub_f * c_weir * w_eff * (h_sub ** 1.5d0)
     end if
 
-    ! 3. Culvert Groups (HDS-5 inlet/outlet control)
+    ! 3. Use HDS-5 for eligible box groups and the existing approximation otherwise.
     q_culv = 0.0d0
     do j = 1, n_cu
       if (cu_sid(j) /= sid0) cycle
       nb = max(1, cu_bar(j))
       if (hw <= dble(cu_usi(j))) cycle
       h_c = hw - dble(cu_usi(j))
+      if (j == active_box .and. present(cu_scl)) then
+        tail = merge(0.d0, max(tw-dble(cu_dsi(j)),0.d0), is_free)
+        q_culv = q_culv + nb*box_flow(cu_scl(j),dble(cu_rise(j)),dble(cu_span(j)), &
+            dble(cu_len(j)),dble(cu_mt(j)),dble(cu_ent(j)),dble(cu_ext(j)), &
+            dble(cu_usi(j))-dble(cu_dsi(j)),h_c,tail,g,knn)
+        cycle
+      end if
       call eval_pipe_section(merge('Circular', 'Box     ', cu_shp(j) == 1), dble(cu_rise(j)), dble(cu_span(j)), &
                              min(h_c, dble(cu_rise(j))), area_c, wp_c, tw_c)
       if (area_c <= 1.0d-6) cycle
@@ -2647,5 +2836,28 @@ contains
     end if
     q_seg = sub_f * cw * L * (h_avg ** 1.5d0)
   end subroutine eval_weir_seg
+
+  subroutine culvert_weir_seg(s0, z0, s1, z1, hw, tw, cw, max_subm, is_free, q_seg)
+    real(8), intent(in) :: s0, z0, s1, z1, hw, tw, cw, max_subm
+    logical, intent(in) :: is_free
+    real(8), intent(out) :: q_seg
+    real(8) :: L, h0, h1, h_avg, sub_r, sub_f
+    L = abs(s1 - s0)
+    h0 = max(0.0d0, hw - z0); h1 = max(0.0d0, hw - z1)
+    h_avg = 0.5d0 * (h0 + h1)
+    if (L <= 1.0d-9 .or. h_avg <= 1.0d-9) then; q_seg = 0.0d0; return; end if
+    sub_f = 1.0d0
+    if (.not. is_free .and. tw > 0.5d0 * (z0 + z1)) then
+      sub_r=max(0.d0,min(1.d0,(tw-0.5d0*(z0+z1))/h_avg))
+      if (max_subm>0.d0 .and. max_subm<1.d0 .and. sub_r>max_subm) then
+        ! Continue at the effective loss coefficient at the switching
+        ! point. Quadratic losses imply Q proportional to sqrt(delta H).
+        sub_f=(1.d0-max_subm**1.5d0)**.385d0*sqrt((1.d0-sub_r)/(1.d0-max_subm))
+      else
+        sub_f=max(0.d0,1.d0-sub_r**1.5d0)**.385d0
+      end if
+    end if
+    q_seg = sub_f * cw * L * (h_avg ** 1.5d0)
+  end subroutine culvert_weir_seg
 
 end module geom_2d_pipe_struct_mod

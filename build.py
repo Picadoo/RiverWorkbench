@@ -54,10 +54,11 @@ def main() -> None:
             subprocess.run([fc, *objects, *flags, "-o", exe], cwd=work, check=True)
             return exe
 
-        geo = link("RasGeomPreprocess", [compile_source(GEOMETRY / filename) for filename in (
+        geometry = [compile_source(GEOMETRY / filename) for filename in (
             "h5_geom_io.c", "tiff_dem.c", "geom_preprocess_htab_subgrid_engine.f90",
             "geom_2d_pipe_struct.f90", "geom_preprocess_main.f90",
-        )], wrap=False)
+        )]
+        geo = link("RasGeomPreprocess", geometry, wrap=False)
         shared = [compile_source(COMMON / filename) for filename in (
             "unsteady_hdf5.c", "dss_adapter.c", "win32_par_pool.c", "fortran_numeric_locale.c",
             "unsteady_hdf5_mod.f90", "bfile_parser.f90", "unet1d_solver.F90",
@@ -66,6 +67,9 @@ def main() -> None:
         driver = ENGINES / "RasUnsteady" / "src" / "ras_unsteady_main.f90"
         flow = link("RasUnsteady", [*shared, compile_source(driver)])
         if args.test:
+            box_test = GEOMETRY.parent / "tests" / "test_box_culvert.f90"
+            box_exe = link("test_box_culvert", [*geometry[:-1], compile_source(box_test)], wrap=False)
+            subprocess.run([box_exe], cwd=work, check=True)
             unit = COMMON / "tests" / "test_common_unsteady_unit.f90"
             exe = link("test_hydraulics", [*shared, compile_source(unit)])
             subprocess.run([exe], cwd=work, check=True)

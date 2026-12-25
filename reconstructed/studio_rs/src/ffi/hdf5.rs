@@ -411,11 +411,46 @@ impl Mesh2DData {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SectionLocation {
     pub river: String,
     pub reach: String,
     pub station: String,
+}
+
+// Geometry rows and result columns can follow different reach orders.
+// Move the static terrain into result order, leaving time series untouched.
+fn align_sections(
+    geometry: Vec<SectionLocation>,
+    results: Vec<SectionLocation>,
+    bed: &mut [f32],
+    profiles: &mut [Vec<[f64; 2]>],
+) -> Vec<SectionLocation> {
+    if results.is_empty() || geometry == results {
+        return geometry;
+    }
+    let mut index = std::collections::HashMap::new();
+    for (row, key) in geometry.iter().enumerate() {
+        if !key.station.is_empty() {
+            index.entry(key).and_modify(|x| *x = None).or_insert(Some(row));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<_> =
+        results.iter().filter(|key| !seen.insert(*key)).collect();
+    let old_bed = bed.to_vec();
+    let mut old_profiles: Vec<_> = profiles.iter_mut().map(std::mem::take).collect();
+    bed.fill(f32::NAN);
+    for (col, key) in results.iter().enumerate() {
+        if duplicates.contains(&key) { continue; }
+        if let Some(&Some(row)) = index.get(key) {
+            if let (Some(src), Some(dst)) = (old_bed.get(row), bed.get_mut(col)) { *dst = *src; }
+            if let (Some(src), Some(dst)) = (old_profiles.get_mut(row), profiles.get_mut(col)) {
+                *dst = std::mem::take(src);
+            }
+        }
+    }
+    results
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -944,6 +979,31 @@ impl Hdf5Library {
     }
 
     unsafe fn section_locations(&self, fid: HidT, count: usize) -> Vec<SectionLocation> {
+        self.locations_at(fid, count, c"/Geometry/Cross Sections/Attributes")
+    }
+
+    unsafe fn routing_locations(&self, fid: HidT, count: usize) -> Vec<SectionLocation> {
+        let base = c"/Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/Cross Sections/Cross Section Attributes";
+        let attributes = self.locations_at(fid, count, base);
+        if !attributes.is_empty() { return attributes; }
+        // Older outputs may carry geometry-order labels in Geometry Info.
+        // Use the one-based computational node map when it is available.
+        let mapping = "/Geometry/GeomPreprocess/NODE2ICS/ICS2NODE";
+        if self.link_exists(fid, mapping) {
+            if let Some((_, ids)) = self.read_dataset_i32(fid, mapping) {
+                let nodes = self.locations_at(fid, ids.len(), c"/Geometry/GeomPreprocess/Node Info/Node Attributes");
+                let ordered: Option<Vec<_>> = ids.iter().take(count).map(|&node| {
+                    let i = usize::try_from(node).ok()?.checked_sub(1)?;
+                    nodes.get(i).filter(|p| !p.station.is_empty()).cloned()
+                }).collect();
+                if let Some(rows) = ordered.filter(|v| v.len() == count) { return rows; }
+            }
+        }
+        self.locations_at(fid, count, c"/Results/Unsteady/Geometry Info/Cross Section Attributes")
+    }
+
+    unsafe fn locations_at(&self, fid: HidT, count: usize, path: &CStr) -> Vec<SectionLocation> {
+        if !self.link_exists(fid, path.to_str().unwrap_or_default()) { return Vec::new(); }
         // Project just the three fixed strings. The order and offsets of the
         // other compound fields vary between geometry versions.
         let (Ok(open), Ok(close), Ok(space), Ok(datatype), Ok(read), Ok(points), Ok(close_space),
@@ -964,7 +1024,7 @@ impl Hdf5Library {
             self.lib.get::<unsafe extern "C" fn(HidT, *const c_char, usize, HidT) -> HerrT>(b"H5Tinsert\0"),
             self.lib.get::<unsafe extern "C" fn(HidT) -> HerrT>(b"H5Tclose\0"),
         ) else { return Vec::new() };
-        let dataset = open(fid, c"/Geometry/Cross Sections/Attributes".as_ptr(), H5P_DEFAULT);
+        let dataset = open(fid, path.as_ptr(), H5P_DEFAULT);
         if dataset < 0 { return Vec::new(); }
         let source = datatype(dataset);
         let extent = space(dataset);
@@ -973,7 +1033,9 @@ impl Hdf5Library {
         let rows = (|| {
             if source < 0 || extent < 0 || layout < 0 || points(extent) != count as i64
                 || class(source) != H5T_COMPOUND { return None; }
-            for (slot, name) in [c"River", c"Reach", c"RS"].into_iter().enumerate() {
+            let station = if index(source, c"RS".as_ptr()) >= 0 { c"RS" } else { c"Station" };
+            if index(source, station.as_ptr()) < 0 { return None; }
+            for (slot, name) in [c"River", c"Reach", station].into_iter().enumerate() {
                 let field = index(source, name.as_ptr());
                 if field < 0 { continue; }
                 let ty = member(source, field as c_uint);
@@ -1341,7 +1403,11 @@ impl Hdf5Library {
                 let start = times.partition_point(|&day| day < -1e-9);
                 if start == nf { return None; }
                 let labels = frame_labels(&times, &stamps, start);
-                let (mut bed_min, xs_geom) = self.extract_1d_bed_and_xs(fid, n_xs, None);
+                let (mut bed_min, mut xs_geom) = self.extract_1d_bed_and_xs(fid, n_xs, None);
+                let locations = align_sections(
+                    self.section_locations(fid, n_xs), self.routing_locations(fid, n_xs),
+                    &mut bed_min, &mut xs_geom,
+                );
                 let blocks = "/Results/Unsteady/Output/Output Blocks";
                 let errors = format!("{blocks}/Base Output/Summary Output/Computation Block/Global/1D Iteration Error");
                 let iteration_peak = self.read_dataset_f32(fid, &errors)
@@ -1384,7 +1450,7 @@ impl Hdf5Library {
                     is_unsteady: true,
                     n_profiles_or_frames: nf - start,
                     n_xs,
-                    locations: self.section_locations(fid, n_xs),
+                    locations,
                     profile_labels: labels,
                     times: times.into_iter().skip(start).collect(),
                     iteration_peak,
@@ -1500,6 +1566,29 @@ fn triangulate(poly: &[usize], pts: &[[f64; 2]], orientation: f64) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_columns_keep_their_own_terrain() {
+        let key = |reach: &str| SectionLocation {
+            river: "R".into(), reach: reach.into(), station: "1".into(),
+        };
+        let original = vec![key("A"), key("B"), key("C")];
+        let columns = vec![key("B"), key("C"), key("A")];
+        let mut bed = [5., 7., 11.];
+        let mut profiles = [vec![[0., 5.]], vec![[0., 7.]], vec![[0., 11.]]];
+        let labels = align_sections(original.clone(), columns.clone(), &mut bed, &mut profiles);
+        assert_eq!(labels, columns);
+        assert_eq!(bed, [7., 11., 5.]);
+        assert_eq!(profiles[2], [[0., 5.]]);
+        let missing = vec![key("X"), key("A"), key("A")];
+        align_sections(columns, missing, &mut bed, &mut profiles);
+        assert!(bed.iter().all(|v| v.is_nan()));
+        assert!(profiles.iter().all(Vec::is_empty));
+        let mut bed = [5., 7., 11.];
+        align_sections(vec![key("A"),key("B"),key("B")], original, &mut bed, &mut profiles);
+        assert_eq!(bed[0], 5.);
+        assert!(bed[1].is_nan() && bed[2].is_nan());
+    }
 
     #[test]
     fn sustained_alternation_ignores_dry_virtual_and_missing_cells() {

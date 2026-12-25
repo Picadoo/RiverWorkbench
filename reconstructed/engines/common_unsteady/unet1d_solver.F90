@@ -487,24 +487,46 @@ contains
     type(struct_conn_t), intent(in) :: st
     integer, intent(in) :: cidx
     real(real64), intent(in) :: hw
+    integer :: last, free_last
+    real(real64) :: end_hw, end_q, free_q
+    interp_pt_curve = linear_pt_curve(st, cidx, hw)
+    if (cidx <= 1 .or. st%pt_cnt(cidx) < 2 .or. st%pt_cnt(1) < 2) return
+    last = st%pt_idx(cidx) + st%pt_cnt(cidx)
+    end_hw = st%pt_hw(last)
+    if (hw <= end_hw) return
+    free_last = st%pt_idx(1) + st%pt_cnt(1)
+    if (end_hw >= st%pt_hw(free_last)) return
+    ! A submerged curve may end exactly at its intersection with the
+    ! free-flow curve. Above that joint use the free-flow branch. Both
+    ! ordinates in the HDF property table are stored in single precision.
+    end_q = st%pt_q(last)
+    free_q = linear_pt_curve(st, 1, end_hw)
+    if (end_q <= 0.d0 .or. abs(end_q-free_q) > dble(spacing(real(end_q,real32)))) return
+    interp_pt_curve = linear_pt_curve(st, 1, hw)
+  end function interp_pt_curve
+
+  real(real64) function linear_pt_curve(st, cidx, hw)
+    type(struct_conn_t), intent(in) :: st
+    integer, intent(in) :: cidx
+    real(real64), intent(in) :: hw
     integer :: i0, np, lo, hi, mid
     real(real64) :: w, h0, h1, q0, q1, slope
     i0 = st%pt_idx(cidx) + 1
     np = st%pt_cnt(cidx)
     if (np <= 0) then
-      interp_pt_curve = 0.0d0; return
+      linear_pt_curve = 0.0d0; return
     end if
     if (hw <= st%pt_hw(i0)) then
-      interp_pt_curve = st%pt_q(i0); return
+      linear_pt_curve = st%pt_q(i0); return
     end if
     if (hw >= st%pt_hw(i0 + np - 1)) then
       if (np >= 2) then
         h0 = st%pt_hw(i0 + np - 2); h1 = st%pt_hw(i0 + np - 1)
         q0 = st%pt_q(i0 + np - 2);  q1 = st%pt_q(i0 + np - 1)
         slope = max(0.0d0, (q1 - q0) / max(1.0d-4, h1 - h0))
-        interp_pt_curve = q1 + slope * (hw - h1)
+        linear_pt_curve = q1 + slope * (hw - h1)
       else
-        interp_pt_curve = st%pt_q(i0 + np - 1)
+        linear_pt_curve = st%pt_q(i0 + np - 1)
       end if
       return
     end if
@@ -519,8 +541,8 @@ contains
     end do
     h0 = st%pt_hw(i0 + lo); h1 = st%pt_hw(i0 + hi)
     w = (hw - h0) / max(1.0d-9, h1 - h0)
-    interp_pt_curve = (1.0d0 - w) * st%pt_q(i0 + lo) + w * st%pt_q(i0 + hi)
-  end function interp_pt_curve
+    linear_pt_curve = (1.0d0 - w) * st%pt_q(i0 + lo) + w * st%pt_q(i0 + hi)
+  end function linear_pt_curve
 
   real(real64) function proptab_flow_sub(z_us, z_ds, st)
     real(real64), intent(in) :: z_us, z_ds
@@ -2455,6 +2477,14 @@ contains
       end if
       xs(i)%contr = dble(f_ct(g_idx)); xs(i)%expan = dble(f_ex(g_idx))
     end do
+    ! Initial metadata is in geometry order. From this point onward,
+    ! reach grouping, sediment input and all result columns use ICS order.
+    do i = 1, nxs
+      xs_riv(i)  = xs(i)%river
+      xs_rch(i)  = xs(i)%reach
+      xs_rs(i)   = xs(i)%rs
+      xs_name(i) = xs(i)%name
+    end do
     if (h5_path_exists(fid, 'Geometry/GeomPreprocess/XSEC Properties/SLGV')) then
       rc = h5_dims(fid, 'Geometry/GeomPreprocess/XSEC Properties/SLGV', ndims, d0, d1)
       if (rc == 0 .and. d0 == nxs) then
@@ -4024,6 +4054,20 @@ contains
          nxs, xs_riv, xs_rch, xs_rs, xs_name)
     rc = h5_write_str_1d(fid, 'Results/Unsteady/Geometry Info/Cross Section Only', nxs, 42, xs_only_str)
 
+    rc = h5_write_res_xs_attrs(fid, &
+         'Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/Cross Sections/Cross Section Attributes', &
+         nxs, xs_riv, xs_rch, xs_rs, xs_name)
+    if (rc /= 0) then
+      err_flag = -1
+      return
+    end if
+    rc = h5_write_str_1d(fid, &
+         'Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/Cross Sections/Cross Section Only', &
+         nxs, 42, xs_only_str)
+    if (rc /= 0) then
+      err_flag = -1
+      return
+    end if
     rc = h5_write_f32_2d(fid, 'Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/Cross Sections/Water Surface', &
          out_idx, nxs, out_ws)
     rc = h5_write_f32_2d(fid, 'Results/Unsteady/Output/Output Blocks/Base Output/Unsteady Time Series/Cross Sections/Flow', &

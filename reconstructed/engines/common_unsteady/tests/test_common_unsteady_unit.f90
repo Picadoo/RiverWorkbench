@@ -27,7 +27,7 @@ program test_common_unsteady_unit
                             inertia_factor, momentum_flux, sa_geom_t, sa_vol_area, &
                             weir_submergence, ogee_weir_factor, weir_flow_sub, &
                             gate_flow_sub, culvert_flow_sub, lateral_struct_cell_q, &
-                            inline_struct_q, compute_xs_props_from_se, &
+                            interp_pt_curve, proptab_flow_sub, inline_struct_q, compute_xs_props_from_se, &
                             eval_modpuls_z, solve_navdam_opening, overflow_motion_t, overflow_limit, &
                             advance_overflow, &
                             eval_pump_1d_q, eval_rules_and_pumps_1d
@@ -54,6 +54,7 @@ program test_common_unsteady_unit
   call test_2d_face_props(n_pass, n_fail)
   call test_2d_internal_face_zf(n_pass, n_fail)
   call test_diffusion_faces(n_pass, n_fail)
+  call test_rating_intersections(n_pass, n_fail)
   call test_1d_normal_depth(n_pass, n_fail)
   call test_momentum(n_pass, n_fail)
   call test_storage_and_inflows(n_pass, n_fail)
@@ -79,6 +80,32 @@ program test_common_unsteady_unit
   end if
 
 contains
+
+  subroutine test_rating_intersections(n_pass, n_fail)
+    integer(c_int32_t), intent(inout) :: n_pass, n_fail
+    type(struct_conn_t) :: bridge
+    real(real64), parameter :: tol = 1.d-12
+    bridge%has_pt = .true.
+    bridge%pt_nc = 3
+    bridge%pt_idx = [0,4,6]
+    bridge%pt_cnt = [4,2,2]
+    ! Both tailwater curves meet the first (free-flow) curve. Beyond
+    ! the intersection their final tangents would give opposite errors.
+    bridge%pt_hw = [0.d0,2.d0,3.d0,4.d0,1.d0,2.d0,2.d0,3.d0]
+    bridge%pt_q = [0.d0,2.d0,6.d0,10.d0,0.d0,2.d0,0.d0,6.d0]
+    call assert_close('Shallow tailwater joins free flow', interp_pt_curve(bridge,2,2.5d0), 4.d0, tol, n_pass,n_fail)
+    call assert_close('Deep tailwater joins free flow', interp_pt_curve(bridge,3,3.5d0), 8.d0, tol, n_pass,n_fail)
+    call assert_close('Free flow extension', interp_pt_curve(bridge,1,5.d0), 14.d0, tol, n_pass,n_fail)
+    call assert_close('Intersection retained', interp_pt_curve(bridge,2,2.d0), 2.d0, tol, n_pass,n_fail)
+    call assert_close('Below intersection', interp_pt_curve(bridge,2,1.25d0), .5d0, tol, n_pass,n_fail)
+    call assert_close('Forward across both joins', proptab_flow_sub(4.d0,1.25d0,bridge), 10.d0, tol, n_pass,n_fail)
+    call assert_close('Reverse across both joins', proptab_flow_sub(1.25d0,4.d0,bridge), -10.d0, tol, n_pass,n_fail)
+    call assert_close('No head difference', proptab_flow_sub(2.d0,2.d0,bridge), 0.d0, tol, n_pass,n_fail)
+    bridge%pt_q(6) = 1.d0
+    call assert_close('Separate branch keeps its slope', interp_pt_curve(bridge,2,2.5d0), 1.5d0, tol, n_pass,n_fail)
+    bridge%pt_cnt(2) = 1
+    call assert_close('Single-point curve', interp_pt_curve(bridge,2,2.5d0), 0.d0, tol, n_pass,n_fail)
+  end subroutine test_rating_intersections
 
   subroutine test_output_timestamps(n_pass, n_fail)
     integer(c_int32_t), intent(inout) :: n_pass, n_fail
