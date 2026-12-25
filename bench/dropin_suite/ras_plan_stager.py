@@ -2409,6 +2409,57 @@ def _parse_steady_f_file(f_path: Path) -> dict[str, object]:
     }
 
 
+def _steady_hager_record(node, values, crest, tolerance):
+    try:
+        return _steady_hager_fields(node, values, crest, tolerance)
+    except (ValueError, KeyError, OverflowError):
+        return None
+
+
+def _steady_hager_fields(node, values, crest, tolerance):
+    """Free lateral overflow along a straight reach, with automatic stationing."""
+    def row(*fields):
+        return "".join(_steady_l8(v) if isinstance(v, bool) else
+                       _steady_i8(v) if isinstance(v, int) else _steady_f8_num(v) for v in fields)
+
+    def flag(name):
+        return _inum(values.get(name, "0").split(",")[0], 0) != 0
+
+    raw = values.get("Hagers EQN", "").split(",")
+    raw += [""] * max(0, 6 - len(raw))
+    end = values.get("End", "").strip(" ,")
+    pos = _inum(values.get("Pos", ""), -1)
+    if (_inum(raw[0], 0) != 1 or pos not in (0, 2, 3) or end or
+            not flag("WSCriteria") or flag("TW Multiple XS") or flag("Flap Gates") or
+            _fnum(raw[4], 0.) != 0. or node.get("special_lateral") or
+            flag("Type") or flag("Connection Pos and Dist") or len(crest) < 2 or len(crest) > 750):
+        return None
+    s0, h, slope = (float(v) for v in raw[1:4])
+    dist, coeff = float(values["Distance"]), float(values["Coef"])
+    sharp, zero, ogee = (flag("Is " + name) for name in ("Sharp", "ZeroHeight", "Ogee"))
+    width = float(raw[5] if ogee and raw[5].strip() else values["WD"])
+    design_head = float(values["Design EG"]) if ogee else None
+    if (not all(math.isfinite(v) for pair in crest for v in pair) or
+            any(a[0] > b[0] for a, b in zip(crest, crest[1:])) or crest[-1][0] <= crest[0][0] or
+            not all(math.isfinite(v) for v in (s0, h, slope, width, dist, coeff, tolerance)) or
+            dist < 0. or width <= 0. or coeff <= 0. or tolerance <= 0. or
+            sum((sharp, zero, ogee)) > 1 or (ogee and not (math.isfinite(design_head) and design_head > 0))):
+        return None
+    # Use automatic intersections only when no explicit links were supplied.
+    return [
+        f"NODE   6{node['reach'][:16]:<16}{node['rm'].rstrip('*')[:8]:<8}" + " " * 24 + _steady_i8(0),
+        row(ogee, coeff, .98, False, None, design_head,
+            False, sharp, not (zero or sharp or ogee), zero),
+        row(s0, len(crest), True, {0: 2, 2: 3, 3: 4}[pos], dist,
+            False, 0, True, tolerance, False, True, True, False, h, slope, width, None, False, False, 0),
+        row(False, 0, False, 0, False, False, False, 0, 0, True, 0, 0, False),
+        row(0),
+        *_steady_wrap_pairs(crest, 5),
+        " 3.4E+38",
+        "Section - Gate Data",
+    ]
+
+
 def _synthesize_steady_r_file(
     r_path: Path,
     geom_path: Path,
@@ -2437,6 +2488,7 @@ def _synthesize_steady_r_file(
         "split_tol": 0.02,
         "opt_junc": "",
     }
+    selected_weirs = set()
     if plan_path is not None and plan_path.exists():
         for ln in plan_path.read_text(encoding="latin-1", errors="replace").splitlines():
             if "=" in ln:
@@ -2463,6 +2515,11 @@ def _synthesize_steady_r_file(
                     p_info["split_ntrial"] = _inum(v, 30)
                 elif k == "Split Flow Tol":
                     p_info["split_tol"] = _fnum(v, 0.02)
+                elif k == "Encroach Node" or (
+                        k == "Encroach Param" and len(v.split(",")) >= 4 and _inum(v.split(",")[3]) > 0):
+                    raise ValueError("此方案设置了洪泛区侵占范围。当前恒定流转换器尚不支持这项设置。")
+                elif k == "Optimized Weir":
+                    selected_weirs.add(tuple(field.strip() for field in v.split(",")[:3]))
                 elif k == "Optimized Junction":
                     p_info["opt_junc"] = v
             else:
@@ -2519,7 +2576,7 @@ def _synthesize_steady_r_file(
             parts = [x.strip() for x in ln.split("=", 1)[1].split(",")]
             if len(parts) >= 2:
                 cur_junc["ds_keys"].append((parts[0], parts[1]))
-        elif ln.startswith("Junct L&A=") and cur_junc is not None:
+        elif ln.startswith(("Junc L&A=", "Junct L&A=")) and cur_junc is not None:
             vals = [x.strip() for x in ln.split("=", 1)[1].split(",")]
             l0 = _fnum(vals[0] if vals else "", 0.0)
             ang = _fnum(vals[1] if len(vals) > 1 else "", 0.0)
@@ -2573,12 +2630,27 @@ def _synthesize_steady_r_file(
                 "br_ctrl": {},
                 "culverts": [],
             }
+            lateral = {}
+            crest = []
             while i + 1 < len(g_lines):
                 nxt = g_lines[i + 1]
                 if nxt.startswith(("Type RM Length L Ch R =", "River Reach=", "Junct Name=", "Junct Desc=", "Chan Mod ", "Storage Area=")):
                     break
                 i += 1
-                if nxt.startswith("#Sta/Elev="):
+                if ntype == 6 and nxt.startswith("Lateral Weir SE="):
+                    count = int(nxt.split("=", 1)[1].strip())
+                    points, end = _steady_read_f8_fixed(g_lines, i + 1, 2 * count, math.nan)
+                    crest = list(zip(points[::2], points[1::2]))
+                    i = end - 1
+                elif ntype == 6 and nxt.startswith("Lateral Weir ") and "=" in nxt:
+                    key, value = nxt[len("Lateral Weir "):].split("=", 1)
+                    lateral[key] = value.strip()
+                    if ("HW " in key or "Connections" in key) and _inum(value.split(",")[0], 0):
+                        nd["special_lateral"] = True
+                elif ntype == 6 and (nxt.startswith(("LW Gate", "LW Culv")) or
+                                     (nxt.startswith("LW Div RC=") and _inum(nxt.split("=")[1].split(",")[0], 0))):
+                    nd["special_lateral"] = True
+                elif nxt.startswith("#Sta/Elev="):
                     npts = _inum(nxt.split("=", 1)[1].split(",")[0], 0)
                     vals, nxt_i = _steady_read_f8_floats(g_lines, i + 1, 2 * npts)
                     nd["sta_elev"] = [(vals[2 * k], vals[2 * k + 1]) for k in range(len(vals) // 2)]
@@ -2626,6 +2698,45 @@ def _synthesize_steady_r_file(
                     vals, nxt_i = _steady_read_f8_fixed(g_lines, i + 1, 3 * npts, 0.0)
                     nd["blocked"] = [(vals[3 * k], vals[3 * k + 1], vals[3 * k + 2]) for k in range(npts)]
                     i = nxt_i - 1
+                elif nxt.startswith("Ice Thickness="):
+                    tp = [x.strip() for x in nxt.split("=", 1)[1].split(",")]
+                    ice = nd["ice"] or {
+                        "tl": 0.0, "tc": 0.0, "tr": 0.0,
+                        "nl": 0.05, "nc": 0.05, "nr": 0.05,
+                        "sg": 0.916, "isch": False, "isob": False,
+                        "phi": 45.0, "por": 0.4, "k1": 0.33, "vmax": 5.0,
+                        "coh": 0.0, "fn": True,
+                    }
+                    ice["tl"] = float(tp[0]) if len(tp) > 0 and tp[0] else 0.0
+                    ice["tc"] = float(tp[1]) if len(tp) > 1 and tp[1] else 0.0
+                    ice["tr"] = float(tp[2]) if len(tp) > 2 and tp[2] else 0.0
+                    nd["ice"] = ice
+                elif nxt.startswith("Ice ") and nd["ice"] is not None:
+                    ice = nd["ice"]
+                    val_s = nxt.split("=", 1)[1].strip()
+                    if nxt.startswith("Ice Mann="):
+                        mp = [x.strip() for x in val_s.split(",")]
+                        ice["nl"] = float(mp[0]) if len(mp) > 0 and mp[0] else 0.05
+                        ice["nc"] = float(mp[1]) if len(mp) > 1 and mp[1] else 0.05
+                        ice["nr"] = float(mp[2]) if len(mp) > 2 and mp[2] else 0.05
+                    elif nxt.startswith("Ice Specific Gravity="):
+                        ice["sg"] = float(val_s) if val_s else 0.916
+                    elif nxt.startswith("Ice Is Channel="):
+                        ice["isch"] = (val_s == "-1" or val_s == "1")
+                    elif nxt.startswith("Ice Is OB="):
+                        ice["isob"] = (val_s == "-1" or val_s == "1")
+                    elif nxt.startswith("Ice Friction Angle="):
+                        ice["phi"] = float(val_s) if val_s else 45.0
+                    elif nxt.startswith("Ice Porosity="):
+                        ice["por"] = float(val_s) if val_s else 0.4
+                    elif nxt.startswith("Ice K1="):
+                        ice["k1"] = float(val_s) if val_s else 0.33
+                    elif nxt.startswith("Ice Max Mean Vel="):
+                        ice["vmax"] = float(val_s) if val_s else 5.0
+                    elif nxt.startswith("Ice Cohesion="):
+                        ice["coh"] = float(val_s) if val_s else 0.0
+                    elif nxt.startswith("Ice Fixed Mann="):
+                        ice["fn"] = (val_s != "0")
                 elif nxt.startswith("Deck Dist Width WeirC") and i + 1 < len(g_lines):
                     i += 1
                     hdr = [x.strip() for x in g_lines[i].split(",")]
@@ -2675,6 +2786,9 @@ def _synthesize_steady_r_file(
                         i += 1
                         bot_n = _fnum(g_lines[i].split("=", 1)[1], 0.0)
                     nd["culverts"].append(_parse_culv(cp, bar_stas, bot_n))
+            if (ntype == 6 and not is_si and
+                    (nd["river"], nd["reach"], rm) in selected_weirs and p_info["regime"] == 0):
+                nd["lateral"] = _steady_hager_record(nd, lateral, crest, float(p_info["split_tol"]))
             cur_reach["nodes"].append(nd)
             all_nodes.append(nd)
         i += 1
@@ -2707,6 +2821,10 @@ def _synthesize_steady_r_file(
                 for a, b, c, p in nd["ineff"]
             ]
             nd["blocked"] = [(a * ft_m, b * ft_m, c * ft_m) for a, b, c in nd["blocked"]]
+            if nd["ice"] is not None:
+                for key in ("tl", "tc", "tr", "vmax"):
+                    nd["ice"][key] *= ft_m
+                nd["ice"]["coh"] *= 0.020885434233150127  # Pa to lbf/ft^2
             if nd["deck"] is not None:
                 dk = nd["deck"]
                 dk["dist"] *= ft_m
@@ -2727,8 +2845,18 @@ def _synthesize_steady_r_file(
     for rch in reaches:
         s_i = len(nodes) + 1
         for nd in rch["nodes"]:
-            if nd["ntype"] in (1, 2, 3):
-                nodes.append(nd)
+            # A shorter node list changes the flow indices and can make
+            # a gated model appear to run as an unobstructed river.
+            kind = nd["ntype"]
+            if ((kind not in (1, 2, 3) and not nd.get("lateral")) or
+                    (kind in (2, 3) and nd.get("deck") is None) or
+                    (kind == 2 and not nd.get("culverts"))):
+                name = {2: "涵洞", 3: "桥梁", 4: "多孔结构", 5: "拦河结构", 6: "侧向结构"}.get(kind, "结构")
+                raise ValueError(
+                    f"恒定流输入无法完整重建 {nd['river']} 的 {nd['reach']} 河段桩号 {nd['rm']} 处的{name}，"
+                    "请使用该方案配套的恒定流工作文件。"
+                )
+            nodes.append(nd)
         e_i = len(nodes)
         reach_bounds.append((s_i, e_i, rch))
 
@@ -2778,6 +2906,10 @@ def _synthesize_steady_r_file(
     n_bridges = sum(1 for nd in nodes if nd["ntype"] == 3 and nd.get("deck") is not None)
     n_culv_nodes = sum(1 for nd in nodes if nd["ntype"] == 2 and nd.get("culverts"))
     n_culv_groups = sum(len(nd.get("culverts", [])) for nd in nodes if nd["ntype"] == 2)
+    n_lateral = sum(1 for nd in nodes if nd.get("lateral"))
+    if n_lateral and (n_lateral != 1 or len(reaches) != 1 or n_bridges or n_culv_nodes or
+                      nodes[0]["ntype"] != 1 or nodes[-1]["ntype"] != 1):
+        raise ValueError("仅支持单条河段上的一处自由出流侧堰，且上下游均须有实测断面。")
     n_br_clv = n_bridges + n_culv_nodes
     n_sa = len(storage_areas) if f_info.get("sa_elevs") else 0
     n_ineff = sum(1 for nd in nodes if nd["ntype"] == 1 and nd.get("ineff"))
@@ -2831,13 +2963,14 @@ def _synthesize_steady_r_file(
         xs_out.append("Section - XS Manning's/Roughness Data")
         xs_out.append(_steady_i8(len(nd["mann"])) + _steady_l8(False) + _steady_l8(False) + _steady_i8(0))
         xs_out.extend(_steady_wrap_pairs([(s, n) for s, n, _ in nd["mann"]], 5))
+        ice = nd.get("ice") if sta_elev is None and not emit_hdist else None
         lev_l = nd.get("lev_l")
         lev_r = nd.get("lev_r")
         xs_out.append(
             (_steady_f8_num(lev_l[0]) + _steady_f8_num(lev_l[1]) if lev_l is not None else " " * 16)
             + (_steady_f8_num(lev_r[0]) + _steady_f8_num(lev_r[1]) if lev_r is not None else " " * 16)
             + _steady_l8(lev_l is not None) + _steady_l8(lev_r is not None)
-            + _steady_f8_num(bl) + _steady_f8_num(br) + _steady_l8(emit_hdist) + _steady_l8(False)
+            + _steady_f8_num(bl) + _steady_f8_num(br) + _steady_l8(emit_hdist) + _steady_l8(ice is not None)
             + _steady_f8_num(nd["cc"]) + _steady_f8_num(nd["ce"]) + (" " * 16)
         )
         xs_out.append(_steady_i8(len(nd["blocked"])) + _steady_i8(0) + _steady_l8(False))
@@ -2846,6 +2979,13 @@ def _synthesize_steady_r_file(
         xs_out.append(_steady_i8(len(nd["ineff"])) + _steady_l8(False))
         for s1, s2, el, perm in nd["ineff"]:
             xs_out.append(_steady_f8_num(s1) + _steady_f8_num(s2) + _steady_f8_num(el) + _steady_l8(perm))
+        if ice is not None:
+            xs_out.append("".join(_steady_f8_num(ice[key]) for key in ("tl", "tc", "tr", "nl", "nc", "nr")))
+            xs_out.append(
+                "".join(_steady_f8_num(ice[key]) for key in ("sg", "phi", "por", "k1", "vmax"))
+                + _steady_l8(ice["isob"]) + _steady_l8(ice["isch"])
+                + _steady_f8_num(ice["coh"]) + _steady_l8(ice["fn"])
+            )
         return xs_out
 
     out: list[str] = [
@@ -2854,8 +2994,8 @@ def _synthesize_steady_r_file(
         f"{title:<64s}",
         _steady_i8(n_reach) + _steady_i8(len(ec_list)) + _steady_i8(n_junc) + _steady_i8(max(40, sum_man)) + _steady_i8(max(200, sum_pts + extra_br_pts)) + _steady_l8(False),
         _steady_i8(n_prof) + _steady_i8(max(1, max_flow_changes)) + _steady_i8(0) + _steady_i8(0),
-        _steady_i8(n_nodes) + _steady_i8(max(n_xs_all, max_pts, max_man)) + _steady_i8(2 * n_bridges) + _steady_i8(n_br_clv) + _steady_i8(n_bridges) + _steady_i8(n_culv_groups) + _steady_i8(n_br_clv) + _steady_i8(max(n_ineff, n_xs if n_bridges else 0)),
-        _steady_i8(0) + _steady_i8(0) + _steady_i8(n_nodes if (is_mixed or is_sup) else 0) + _steady_l8(n_sa > 0) + "       F" + _steady_i8(0) + "       0       0" + _steady_i8(n_sa) + "       0       0       0",
+        _steady_i8(n_nodes) + _steady_i8(max(n_xs_all, max_pts, max_man)) + _steady_i8(2 * n_bridges) + _steady_i8(n_br_clv) + _steady_i8(n_bridges) + _steady_i8(n_culv_groups) + _steady_i8(n_br_clv + n_lateral) + _steady_i8(max(n_ineff, n_xs if n_bridges else 0)),
+        _steady_i8(0) + _steady_i8(0) + _steady_i8(n_nodes if (is_mixed or is_sup) else 0) + _steady_l8(n_sa > 0) + "       F" + _steady_i8(n_lateral) + "       0       0" + _steady_i8(n_sa) + "       0       0       0",
         "       0       0       F       F       0       0       0       F       0       0       F",
         "       0",
         "       0       0",
@@ -2982,6 +3122,8 @@ def _synthesize_steady_r_file(
                 + _steady_i8(0)
             )
             out.extend(_emit_xs(nd))
+        elif nd.get("lateral"):
+            out.extend(nd["lateral"])
         elif nd["ntype"] == 2 and nd.get("culverts") and nd.get("deck") is not None:
             dk = nd["deck"]
             us_xs, ds_xs = nodes[idx - 1], nodes[idx + 1]
@@ -4980,11 +5122,10 @@ def stage_plan(
             if geom_dst.exists() and flow_dst.exists():
                 _synthesize_steady_r_file(r_dst, geom_dst, flow_dst, plan_path=plan_dst, is_si=is_si)
             else:
-                r_cands = sorted(dst_dir.glob(f"{stem}.r*"))
-                if r_cands:
-                    shutil.copy2(r_cands[0], r_dst)
-                else:
-                    _synthesize_steady_r_file(r_dst, geom_dst, flow_dst, plan_path=plan_dst, is_si=is_si)
+                raise ValueError(
+                    f"方案 {pext} 缺少配套的恒定流工作文件 {r_dst.name}，"
+                    "也没有完整的几何和流量文件可供重建。"
+                )
         if not ghdf_dst.exists() and geom_dst.exists():
             _build_1d_geom_hdf_from_text(geom_dst, ghdf_dst)
         hdf5_ras.prepare_steady_tmp_hdf(ghdf_dst, tmp_hdf)
