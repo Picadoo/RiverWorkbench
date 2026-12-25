@@ -290,6 +290,249 @@ def _resolve_htab(start: float, step: float, count: int, points: list, attrs: di
     return start, step, max(20, math.ceil((top - start) / step))
 
 
+def _parse_culv(cp: list[str], bar_stas: list[float], bot_n: float) -> dict[str, object]:
+    nb = _inum(cp[11] if len(cp) > 11 else "1", 1)
+    return {
+        "shape": _inum(cp[0] if cp else "1", 1),
+        "rise": _fnum(cp[1] if len(cp) > 1 else "0", 0.0),
+        "span": _fnum(cp[2]) if len(cp) > 2 and cp[2] else None,
+        "length": _fnum(cp[3] if len(cp) > 3 else "0", 0.0),
+        "mann_n": _fnum(cp[4] if len(cp) > 4 else "0.013", 0.013),
+        "ke": _fnum(cp[5] if len(cp) > 5 else "0.5", 0.5),
+        "kexit": _fnum(cp[6] if len(cp) > 6 else "1.0", 1.0),
+        "chart": _inum(cp[7] if len(cp) > 7 else "1", 1),
+        "scale": _inum(cp[8] if len(cp) > 8 else "1", 1),
+        "us_inv": _fnum(cp[9] if len(cp) > 9 else "0", 0.0),
+        "ds_inv": _fnum(cp[10] if len(cp) > 10 else "0", 0.0),
+        "us_dist": _fnum(cp[14]) if len(cp) > 14 else 0.0,
+        "n_barrels": max(1, nb),
+        "name": cp[12] if len(cp) > 12 else "Culvert",
+        "depth_blk": _fnum(cp[14]) if len(cp) > 14 and cp[14] else None,
+        "barrel_stas": [(bar_stas[2 * k], bar_stas[2 * k + 1]) for k in range(max(1, nb)) if 2 * k + 1 < len(bar_stas)],
+        "bot_n": bot_n,
+    }
+
+def _culvert_record(lines: list[str], index: int) -> tuple[dict, int]:
+    values = [v.strip() for v in lines[index].split("=", 1)[1].split(",")]
+    if len(values) < 12 or not 0 < _inum(values[11]) <= 10000:
+        raise ValueError("涵洞缺少有效的孔数或进出口参数")
+    count = int(values[11])
+    stations, end = _steady_read_f8_fixed(lines, index + 1, 2 * count, float("nan"))
+    if len(stations) != count * 2 or not all(np.isfinite(stations)):
+        raise ValueError("涵洞孔数与进出口中心桩号不一致")
+    bottom = 0.0
+    while end < len(lines) and lines[end].startswith(("BC Culvert Barrel=", "IW Culvert Barrel=", "LW Culvert Barrel=")):
+        end += 1
+    if end < len(lines) and lines[end].startswith(("IW Culv Bottom n=", "LW Culv Bottom n=", "Culvert Bottom n=")):
+        bottom = float(lines[end].split("=", 1)[1])
+        end += 1
+    cv = _parse_culv(values, stations, bottom)
+    if min(cv["rise"], cv["length"], cv["mann_n"]) <= 0:
+        raise ValueError("涵洞高度、长度和糙率必须大于零")
+    return cv, end
+
+
+def _culvert_lines(groups: list[dict]) -> list[str]:
+    lines = []
+    for cv in groups:
+        lines.extend([
+            _steady_i8(cv["shape"]) + _steady_i8(cv["n_barrels"]) + f"{cv['name'][:16]:<16}"
+            + _steady_l8(False) + _steady_i8(0) * 2 + _steady_l8(False)
+            + _steady_f8_num(cv["bot_n"] or cv["mann_n"]),
+            "".join(_steady_i8(n) for n in (cv["chart"], cv["scale"], 20, 0)),
+            "".join(_steady_f8_num(v) for v in (
+                cv["mann_n"], cv["ke"], cv["kexit"], cv["rise"], cv["span"], cv["length"],
+                cv["us_inv"], cv["ds_inv"], 0.01, 0.001, cv["depth_blk"])),
+            *_steady_wrap_pairs(cv["barrel_stas"]),
+        ])
+    return lines
+
+
+def _crossing(lines: list[str], index: int, kind: int, river: str, reach: str, rs: str) -> tuple[int, dict]:
+    """Read both faces of the road, the low chords, piers and barrel groups."""
+    end, st = _parse_structure(lines, index, kind, river, reach, rs)
+    st.update(type="Bridge" if kind == 3 else "Culvert", piers=[], coef=[], limits={})
+    i = index + 1
+    while i < end:
+        line = lines[i]
+        if line.startswith("Deck Dist Width WeirC"):
+            fields = [v.strip() for v in lines[i + 1].split(",")]
+            st.update(distance=float(fields[0]), ww=float(fields[1]), wc=float(fields[2]),
+                      skew=_fnum(fields[3]), submergence=_fnum(fields[8], 0.95), ogee=bool(_inum(fields[9])))
+            i += 2
+            for side, count in zip(("US", "DS"), map(int, fields[4:6])):
+                x, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
+                z, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
+                lid, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
+                if count < 2 or not all(np.isfinite(x + z)) or min(np.diff(x)) < 0:
+                    raise ValueError(f"桥涵 {rs} 的桥面桩号或高程无效")
+                st[side] = list(zip(x, z))
+                st[side + "_lid"] = [(s, h) for s, h in zip(x, lid) if np.isfinite(h)]
+            st["wm"] = min(y for _, y in st["US"])
+            continue
+        if line.startswith("Pier Skew, UpSta & Num, DnSta & Num="):
+            values = line.split("=", 1)[1].split(",")
+            pier = {}
+            i += 1
+            for side, offset in (("US", 1), ("DS", 3)):
+                count = int(values[offset + 1])
+                width, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
+                height, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
+                if count < 1 or not all(np.isfinite(width + height)):
+                    raise ValueError(f"桥梁 {rs} 的桥墩剖面不完整")
+                pier[side] = (float(values[offset]), list(zip(width, height)))
+            st["piers"].append(pier)
+            continue
+        if line.startswith("Culvert="):
+            fields = [v.strip() for v in line.split("=", 1)[1].split(",")]
+            stations = [float(fields[10]), float(fields[12])]
+            group = fields[:10] + [fields[11], "1"] + fields[13:]
+            bottom = 0.0
+            if i+1 < end and lines[i+1].startswith("Culvert Bottom n="):
+                bottom = float(lines[i+1].split("=", 1)[1])
+            st["culvs"].append(_parse_culv(group, stations, bottom))
+        if line.startswith("Multiple Barrel Culv="):
+            cv, i = _culvert_record(lines, i)
+            st["culvs"].append(cv)
+            continue
+        if line.startswith("BC HTab "):
+            key, value = line[8:].split("=", 1)
+            st["limits"][key] = _fnum(value)
+        if line.startswith("BC Use User HTab Curves=") and _inum(line.split("=", 1)[1]):
+            raise ValueError(f"桥涵 {rs} 使用自定义水力曲线，请提供配套的几何工作文件")
+        if line.startswith("BR Coef="):
+            st["coef"] = [v.strip() for v in line.split("=", 1)[1].split(",")]
+        i += 1
+    if "US" not in st or (kind == 2 and not st["culvs"]) or (kind == 3 and not st["US_lid"]):
+        raise ValueError(f"桥涵 {rs} 缺少桥面、桥底或涵洞尺寸")
+    return end, st
+
+
+def _bridge_opening(xs: dict, st: dict, side: str) -> tuple[list, list, list, list]:
+    # Intersect channel and low chord at both horizontal and vertical breaks.
+    bed = xs["sta_elev"]
+    lid = st[side + "_lid"]
+    if len(lid) < 2:
+        raise ValueError(f"桥梁 {st['rs']} 缺少梁底高程")
+    x, y = zip(*bed)
+    def ground(s):
+        return float(np.interp(s, x, y))
+
+    segments = []
+    for (a, za), (b, zb) in zip(lid, lid[1:]):
+        if b <= a or a >= x[-1] or b <= x[0]:
+            continue
+        def chord(s):
+            return za + (zb - za) * (s - a) / (b - a)
+        stations = [max(a, x[0]), *(s for s in x if a < s < b), min(b, x[-1])]
+        for u, v in zip(stations, stations[1:]):
+            du, dv = chord(u) - ground(u), chord(v) - ground(v)
+            if v <= u or max(du, dv) <= 0:
+                continue
+            if min(du, dv) < 0:
+                cut = u + (v-u) * du / (du-dv)
+                if du < 0:
+                    u = cut
+                else:
+                    v = cut
+            segments.append((u, chord(u), v, chord(v)))
+    if not segments:
+        raise ValueError(f"桥梁 {st['rs']} 的梁底与河床之间没有有效过水断面")
+    left, right = segments[0][0], segments[-1][2]
+    def ceiling(s):
+        return max(z1 + (z2-z1)*(s-u)/(v-u) for u,z1,v,z2 in segments if u <= s <= v)
+    raw = [(left, ground(left)), *((s,h) for s,h in bed if left < s < right), (right, ground(right))]
+    roof = [(left, ground(left))]
+    for u, z1, v, z2 in segments:
+        if roof[-1] != (u, z1):
+            roof.append((u, z1))
+        roof.append((v, z2))
+    roof.append((right, ground(right)))
+    piers = []
+    for pier in st["piers"]:
+        center, shape = pier[side]
+        if not left < center < right:
+            continue
+        width = max(w for w, _ in shape)
+        lo, hi = max(left, center-width/2), min(right, center+width/2)
+        if hi > lo:
+            piers.append((lo, hi))
+    blocked = [(s,z) for s,z in raw if not any(lo <= s <= hi for lo,hi in piers)]
+    for lo, hi in piers:
+        blocked.extend([(lo,ground(lo)), (lo,ceiling(lo)), (hi,ceiling(hi)), (hi,ground(hi))])
+    return raw, sorted(blocked, key=lambda p: p[0]), piers, roof
+
+
+def _crossing_lines(st: dict, us: dict, ds: dict) -> tuple[list[str], int, int]:
+    def record(*values):
+        return "".join(_steady_l8(v) if isinstance(v, bool) else _steady_f8_num(v) for v in values)
+
+    bridge = st["type"] == "Bridge"
+    limits = st["limits"]
+    lines = [
+        f"NODE   {3 if bridge else 2}{st['rch'][:16]:<16}{st['rs'][:8]:<8}{'':24}{0:8d}{'':16}",
+        record(50, 50, 20, limits.get("HWMax"), limits.get("TWMax"), 0, limits.get("MaxFlow")),
+        record("HWMax" in limits, "TWMax" in limits, False, "MaxFlow" in limits),
+    ]
+    counts = [0, 0]
+    def profile(points):
+        # At a ground/chord intersection the two ordinates can round
+        # to exactly the same 8-column record. Keep vertical faces.
+        points = [next(group) for _, group in groupby(points, key=lambda xy: record(*xy))]
+        lines.extend([_steady_i8(len(points)), *_steady_wrap_pairs(points)])
+        counts[1] += len(points)
+
+    def section(xs, points):
+        counts[0] += len(xs["mann"])
+        lines.append(record(1, False))
+        profile(points)
+        lines.extend(["Section - XS Manning's/Roughness Data", record(len(xs["mann"]), False, False, 0),
+                      *_steady_wrap_pairs([(s, n) for s,n,_ in xs["mann"]]), _bank_and_levee_line(xs),
+                      record(0, 0, False), record(len(xs["ineffective"]), False)])
+        lines.extend(record(*area) for area in xs["ineffective"])
+        lines.append(record(*xs["htab"]))
+
+    for side, xs in (("US", us), ("DS", ds)):
+        a, b = xs["sta_elev"][0][0], xs["sta_elev"][-1][0]
+        deck = st[side]
+        x, y = zip(*deck)
+        clipped = [(a, float(np.interp(a, x, y))), *((s,h) for s,h in deck if a < s < b), (b, float(np.interp(b, x, y)))]
+        section(xs, [point for point, _ in groupby(clipped)])
+    lines.append(record(bool(st["skew"]), st["wc"], st["submergence"], st["ogee"], None, None, False, False, True, False))
+    if bridge:
+        bc = st["coef"] + [""] * 12
+        if _inum(bc[4]):
+            raise ValueError(f"桥梁 {st['rs']} 使用 WSPRO，请提供配套的几何工作文件")
+        low = max(z for _,z in st["US_lid"])
+        lines.extend([
+            record(True, 0, low, _fnum(bc[7],0.8), float(bc[6]) if bc[6] else None, not bool(bc[6]), 0.01, 0.001, 20),
+            record(bool(_inum(bc[0])), bool(_inum(bc[1])), False, bool(_inum(bc[2])), True, _inum(bc[10],1)),
+            record(st["distance"], st["ww"], us["C"] - st["distance"] - st["ww"], True, True, True),
+            record(_fnum(bc[9],1.25), _fnum(bc[3],1.05), False, False),
+        ])
+        for side, xs in (("US", us), ("DS", ds)):
+            raw, blocked, piers, lid = _bridge_opening(xs, st, side)
+            section(xs, raw)
+            lines.append(_steady_i8(0))
+            profile(blocked)
+            lines.extend([_steady_i8(len(piers)), *_steady_wrap_pairs(piers)])
+            profile(lid)
+        lines.append(_steady_i8(len(st["piers"])))
+        for pier in st["piers"]:
+            for side in ("US", "DS"):
+                station, points = pier[side]
+                lines.extend([record(len(points), station), *_steady_wrap_pairs(points)])
+    else:
+        groups = st["culvs"]
+        first = groups[0]
+        lines.append(record(len(groups), first["us_dist"], first["length"], first["depth_blk"],
+                            False, False, False, min(h for _,h in us["sta_elev"]), min(h for _,h in ds["sta_elev"])))
+        lines.extend(_culvert_lines(groups))
+    lines.append(_steady_l8(False))
+    return lines, counts[0], counts[1]
+
+
+
 def _parse_structure(lines: list[str], i: int, rtype: int, riv: str, rch: str, rs: str) -> tuple[int, dict]:
     stype = "Inline Structure" if rtype == 5 else "Lateral Structur"
     us_type, us_sa, ds_type, ds_sa = "River", "", "River", ""
@@ -297,10 +540,13 @@ def _parse_structure(lines: list[str], i: int, rtype: int, riv: str, rch: str, r
     lw_dist, lw_span, flap = 0.0, 0, 0
     prof, gates, culvs = [], [], []
     distance, submergence, ogee, spill_height, design_head = 0.0, 0.95, False, 0.0, 0.0
+    edited = ""
     j = i + 1
     while j < len(lines) and not lines[j].startswith(("Type RM Length L Ch R =", "Storage Area=", "River Reach=", "Connection=")):
         s = lines[j]
-        if s.startswith("Lateral Weir End="):
+        if s.startswith("Node Last Edited Time="):
+            edited = s.split("=", 1)[1].strip()
+        elif s.startswith("Lateral Weir End="):
             ep = s.split("=", 1)[1].split(",")
             if len(ep) >= 4 and ep[3].strip():
                 ds_type, ds_sa = "Storage Area", ep[3].strip()
@@ -355,7 +601,11 @@ def _parse_structure(lines: list[str], i: int, rtype: int, riv: str, rch: str, r
             wcoef = _fnum(gp[9], 3.1) if len(gp) > 9 else 3.1
             nopen = _inum(gp[13], 1) if len(gp) > 13 else 1
             oc = _fnum(gp[15], 0.8) if len(gp) > 15 else 0.8
-            centers, _ = _steady_read_f8_floats(lines, j + 2, nopen)
+            if not 0 < nopen <= 10000:
+                raise ValueError(f"闸门 {gname} 的孔数无效")
+            centers, _ = _steady_read_f8_fixed(lines, j + 2, nopen, float("nan"))
+            if not all(np.isfinite(centers)):
+                raise ValueError(f"闸门 {gname} 缺少闸孔中心桩号")
             gates.append(dict(
                 centers=centers, trunnion=_fnum(gp[14]) if len(gp) > 14 else 0.0,
                 name=gname, openings=nopen, method=gtype, width=gw, height=gh, invert=ginv,
@@ -363,26 +613,14 @@ def _parse_structure(lines: list[str], i: int, rtype: int, riv: str, rch: str, r
             ))
             j += 1
         elif s.startswith(("IW Culv=", "LW Culv=")):
-            cp = s.split("=", 1)[1].split(",")
-            shp = _inum(cp[0], 1) if len(cp) > 0 else 1
-            rise = _fnum(cp[1], 5.0) if len(cp) > 1 else 5.0
-            span = _fnum(cp[2], rise) if len(cp) > 2 else rise
-            clen = _fnum(cp[3], 30.0) if len(cp) > 3 else 30.0
-            cman = _fnum(cp[4], 0.015) if len(cp) > 4 else 0.015
-            cke = _fnum(cp[5], 0.5) if len(cp) > 5 else 0.5
-            ckx = _fnum(cp[6], 1.0) if len(cp) > 6 else 1.0
-            nbar = _inum(cp[8], 1) if len(cp) > 8 else 1
-            czu = _fnum(cp[9], 0.0) if len(cp) > 9 else 0.0
-            czd = _fnum(cp[10], czu) if len(cp) > 10 else czu
-            culvs.append(dict(
-                shape=shp, barrels=max(1, nbar), rise=rise, span=span, length=clen,
-                mann=cman, ke=cke, kx=ckx, zu=czu, zd=czd,
-            ))
+            cv, j = _culvert_record(lines, j)
+            culvs.append(cv)
+            continue
         j += 1
     if weir_min != weir_min and prof:
         weir_min = min(e for _, e in prof)
     return j, dict(
-        distance=distance, submergence=submergence, ogee=ogee, spill_height=spill_height, design_head=design_head,
+        edited=edited, distance=distance, submergence=submergence, ogee=ogee, spill_height=spill_height, design_head=design_head,
         type=stype, riv=riv, rch=rch, rs=rs, us_type=us_type, us_sa=us_sa,
         ds_type=ds_type, ds_sa=ds_sa, wc=weir_coef, wm=weir_min, ww=weir_width,
         lw_dist=lw_dist, lw_span=lw_span, flap=flap, prof=prof, gates=gates, culvs=culvs,
@@ -392,17 +630,57 @@ def _parse_structure(lines: list[str], i: int, rtype: int, riv: str, rch: str, r
 def _write_structures(fid: int, structures: list[dict]) -> None:
     base = "/Geometry/Structures"
     attrs, indices, profile, gates, culverts = [], [], [], [], []
+    openings, barrels = [], []
+    piers, pier_data, coefficients = [], [], []
     for sid, st in enumerate(structures):
         attrs.append({
+            "SNN ID": st["node"], "Connection": "", "Last Edited": st["edited"],
+            "Mode": "Weir/Gate/Culverts" if st["type"].startswith(("Lateral", "Inline")) else "",
+            "Culvert Groups": len(st["culvs"]), "Groupname": f"{st['riv']}, {st['rch']} ({st['rs']})",
             "Type": st["type"], "River": st["riv"], "Reach": st["rch"], "RS": st["rs"],
             "US Type": st["us_type"], "US SA/2D": st["us_sa"], "DS Type": st["ds_type"], "DS SA/2D": st["ds_sa"],
             "Weir Coef": st["wc"], "Weir Min Elevation": st["wm"], "Weir Width": st["ww"],
             "LW HW Distance": st["lw_dist"], "LW Span Multiple": st["lw_span"],
             "Culverts Flap Gates": st["flap"], "Gate Groups": len(st["gates"]),
         })
-        indices.append({"Centerline Profile (Index)": len(profile), "Centerline Profile (Count)": len(st["prof"])})
+        info = {"Centerline Profile (Index)": len(profile), "Centerline Profile (Count)": len(st["prof"])}
+        indices.append(info)
         profile.extend(st["prof"])
+        limits = st.get("limits", {})
+        attrs[-1].update({
+            "HTAB FF Points": 50, "HTAB RC Count": 50, "HTAB RC Points": 20,
+            "HTAB HW Max": limits.get("HWMax", 0), "HTAB TW Max": limits.get("TWMax", 0),
+            "HTAB Max Flow": limits.get("MaxFlow", 0), "Upstream Distance": st["distance"],
+            "Weir Max Submergence": st["submergence"],
+        })
+        for side in ("US", "DS"):
+            for title, suffix in (("Weir", ""), ("Lid", "_lid")):
+                points = st.get(side + suffix, [])
+                info[f"{side} BR {title} Profile (Index)"] = len(profile)
+                info[f"{side} BR {title} Profile (Count)"] = len(points)
+                profile.extend(points)
+        if st["type"] == "Bridge":
+            bc = st["coef"] + [""] * 12
+            coefficients.append({
+                "Structure ID": sid, "Low Standard Step": int(bool(_inum(bc[0]))),
+                "Use Momentum": int(bool(_inum(bc[1]))), "Momentum Cd": _fnum(bc[9], 1.25),
+                "Use Yarnell": int(bool(_inum(bc[2]))), "Yarnell K": _fnum(bc[3], 1.05),
+                "Use High Standard Step": int(bool(_inum(bc[8]))),
+                "Submerged Inlet Cd": _fnum(bc[6], 0.5), "Submerged Inlet-Outlet Cd": _fnum(bc[7], 0.8),
+            })
+            for pier in st["piers"]:
+                row = {"Structure ID": sid}
+                for side in ("US", "DS"):
+                    station, points = pier[side]
+                    row[side + " Station"] = station
+                    row[side + " Profile (Index)"] = len(pier_data)
+                    row[side + " Profile (Count)"] = len(points)
+                    pier_data.extend(points)
+                piers.append(row)
         for gate in st["gates"]:
+            for number, station in enumerate(gate["centers"], 1):
+                openings.append({"Structure ID": sid, "Gate Group ID": len(gates), "Name": f"Opening #{number}",
+                                 "Station": station, "Default Centerline": 1})
             gates.append({
                 "Structure ID": sid, "Name": gate["name"], "Method": gate["method"], "Openings": gate["openings"],
                 "Width": gate["width"], "Height": gate["height"], "Invert": gate["invert"],
@@ -410,13 +688,23 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
                 "Weir Coef": gate["weir_cd"], "Open Exponent": gate["open_exp"], "Head Exponent": gate["head_exp"],
             })
         for culvert in st["culvs"]:
+            for us, ds in culvert["barrel_stas"]:
+                barrels.append({"Structure ID": sid, "Culvert Group ID": len(culverts),
+                                "US Station": us, "DS Station": ds, "Default Centerline": 1})
             culverts.append({
-                "Structure ID": sid, "Shape": culvert["shape"], "Barrels": culvert["barrels"],
-                "Rise": culvert["rise"], "Span": culvert["span"], "Length": culvert["length"],
-                "Mann Top": culvert["mann"], "Entrance Loss": culvert["ke"], "Exit Loss": culvert["kx"],
-                "US Invert": culvert["zu"], "DS Invert": culvert["zd"],
+                "Name": culvert["name"],
+                "Structure ID": sid, "Shape": culvert["shape"], "Barrels": culvert["n_barrels"],
+                "Rise": culvert["rise"], "Span": culvert["span"] or culvert["rise"], "Length": culvert["length"],
+                "Mann Top": culvert["mann_n"], "Entrance Loss": culvert["ke"], "Exit Loss": culvert["kexit"],
+                "US Invert": culvert["us_inv"], "DS Invert": culvert["ds_inv"],
+                "Mann Bottom": culvert["bot_n"] or culvert["mann_n"], "Chart": culvert["chart"], "Scale": culvert["scale"],
             })
     _write_compound_ds(fid, base + "/Attributes", [
+        ("HTAB FF Points", "i32", 4), ("HTAB RC Count", "i32", 4), ("HTAB RC Points", "i32", 4),
+        ("HTAB HW Max", "f32", 4), ("HTAB TW Max", "f32", 4), ("HTAB Max Flow", "f32", 4),
+        ("Upstream Distance", "f32", 4), ("Weir Max Submergence", "f32", 4),
+        ("SNN ID", "i32", 4), ("Connection", "str", 16), ("Last Edited", "str", 24),
+        ("Mode", "str", 32), ("Culvert Groups", "i32", 4), ("Use Velocity into 2D", "i32", 4),
         ("Type", "str", 16), ("River", "str", 16), ("Reach", "str", 16), ("RS", "str", 16), ("Groupname", "str", 64),
         ("US Type", "str", 16), ("US SA/2D", "str", 16), ("DS Type", "str", 16), ("DS SA/2D", "str", 16),
         ("Weir Coef", "f32", 4), ("Weir Min Elevation", "f32", 4), ("Weir Width", "f32", 4),
@@ -424,10 +712,24 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
     ], attrs)
     _write_compound_ds(fid, base + "/Table Info", [
         ("Centerline Profile (Index)", "i32", 4), ("Centerline Profile (Count)", "i32", 4),
-        ("US BR Weir Profile (Index)", "i32", 4), ("US BR Weir Profile (Count)", "i32", 4),
+        *((f"{side} BR {part} Profile ({field})", "i32", 4)
+          for side in ("US", "DS") for part in ("Weir", "Lid") for field in ("Index", "Count")),
     ], indices)
     if profile:
         h5.H5Dclose(_write_f32_ds(fid, base + "/Profile Data", profile))
+    if coefficients:
+        _write_compound_ds(fid, base + "/Bridge Coefficient Attributes", [
+            ("Structure ID", "i32", 4), ("Low Standard Step", "i32", 4), ("Use Momentum", "i32", 4),
+            ("Momentum Cd", "f32", 4), ("Use Yarnell", "i32", 4), ("Yarnell K", "f32", 4),
+            ("Use High Standard Step", "i32", 4), ("Submerged Inlet Cd", "f32", 4),
+            ("Submerged Inlet-Outlet Cd", "f32", 4),
+        ], coefficients)
+    if piers:
+        _write_compound_ds(fid, base + "/Pier Attributes", [
+            ("Structure ID", "i32", 4), ("US Station", "f32", 4), ("DS Station", "f32", 4),
+            *((f"{side} Profile ({field})", "i32", 4) for side in ("US", "DS") for field in ("Index", "Count")),
+        ], piers)
+        h5.H5Dclose(_write_f32_ds(fid, base + "/Pier Data", pier_data))
     if gates:
         _write_compound_ds(fid, base + "/Gate Groups/Attributes", [
             ("Structure ID", "i32", 4), ("Name", "str", 32), ("Openings", "i32", 4), ("Method", "i32", 4),
@@ -435,12 +737,22 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
             ("Sluice Coef", "f32", 4), ("Radial Coef", "f32", 4), ("Orifice Coef", "f32", 4),
             ("Weir Coef", "f32", 4), ("Open Exponent", "f32", 4), ("Head Exponent", "f32", 4),
         ], gates)
+        _write_compound_ds(fid, base + "/Gate Groups/Openings/Attributes", [
+            ("Structure ID", "i32", 4), ("Gate Group ID", "i32", 4), ("Name", "str", 32),
+            ("Station", "f32", 4), ("Default Centerline", "i32", 4),
+        ], openings)
     if culverts:
         _write_compound_ds(fid, base + "/Culvert Groups/Attributes", [
             ("Structure ID", "i32", 4), ("Shape", "i32", 4), ("Barrels", "i32", 4),
             ("Rise", "f32", 4), ("Span", "f32", 4), ("Length", "f32", 4), ("Mann Top", "f32", 4),
             ("Entrance Loss", "f32", 4), ("Exit Loss", "f32", 4), ("US Invert", "f32", 4), ("DS Invert", "f32", 4),
+            ("Mann Bottom", "f32", 4), ("Chart", "i32", 4), ("Scale", "i32", 4),
+            ("Name", "str", 32),
         ], culverts)
+        _write_compound_ds(fid, base + "/Culvert Groups/Barrels/Attributes", [
+            ("Structure ID", "i32", 4), ("Culvert Group ID", "i32", 4), ("Name", "str", 32),
+            ("US Station", "f32", 4), ("DS Station", "f32", 4), ("Default Centerline", "i32", 4),
+        ], barrels)
 
 
 def _storage_areas(lines: list[str]) -> list[dict]:
@@ -591,8 +903,10 @@ def _build_1d_geom_hdf_from_text(geom_path: Path, ghdf_path: Path, *, include_st
                 ))
                 i = j
                 continue
-            elif rtype in (5, 6):
-                j, structure = _parse_structure(lines, i, rtype, riv, rch, rs)
+            elif rtype in (2, 3, 5, 6):
+                parse = _crossing if rtype in (2, 3) else _parse_structure
+                j, structure = parse(lines, i, rtype, riv, rch, rs)
+                structure["node"] = len(sas) + len(structs) + len(xs_list) + 1
                 structs.append(structure)
                 i = j
                 continue
@@ -1202,6 +1516,28 @@ def _simulation_components(value: str, capacity_only: int) -> str:
     raise ValueError(f"无法识别二维泥沙计算模式 {value!r}")
 
 
+def _write_bed_methods(fid: int, root: ET.Element) -> None:
+    """Transfer explicitly selected 1D bed methods, including zero-valued veneer."""
+    options = root.find("Bed_Change/Global_Parameters")
+    if options is None:
+        return
+    for process in ("Deposition", "Erosion"):
+        path = "/Sediment/Options/Bed Change/Global/" + process
+        for zone, prefix in (("Channel", "Ch"), ("Overbank", "OB")):
+            entry = options.find(f"{prefix}_{process[0]}_Method")
+            if entry is None or not entry.get("Method", "").strip():
+                continue
+            value = int(entry.attrib["Method"])
+            hdf5_ras._ensure_group(fid, path)
+            group = h5.H5Gopen2(fid, path.encode("ascii"), 0)
+            if group < 0:
+                raise ValueError("无法写入河床冲淤设置")
+            try:
+                _set_f32_attr(group, f"{zone} {process} Method", value)
+            finally:
+                h5.H5Gclose(group)
+
+
 def _populate_sediment_hdf(
     fid: int,
     s_path: Path,
@@ -1303,6 +1639,8 @@ def _populate_sediment_hdf(
         if txt.startswith("<"):
             try:
                 root = ET.fromstring(txt)
+                if quasi_unsteady:
+                    _write_bed_methods(fid, root)
                 if areas_2d:
                     total = root.find("Routing/Partition/Total_Load")
                     if total is not None:
@@ -2152,27 +2490,6 @@ def _synthesize_steady_r_file(
     cur_junc: dict[str, object] | None = None
     cur_reach: dict[str, object] | None = None
     cur_sa: dict[str, object] | None = None
-
-    def _parse_culv(cp: list[str], bar_stas: list[float], bot_n: float) -> dict[str, object]:
-        nb = _inum(cp[11] if len(cp) > 11 else "1", 1)
-        return {
-            "shape": _inum(cp[0] if cp else "1", 1),
-            "rise": _fnum(cp[1] if len(cp) > 1 else "0", 0.0),
-            "span": _fnum(cp[2]) if len(cp) > 2 and cp[2] else None,
-            "length": _fnum(cp[3] if len(cp) > 3 else "0", 0.0),
-            "mann_n": _fnum(cp[4] if len(cp) > 4 else "0.013", 0.013),
-            "ke": _fnum(cp[5] if len(cp) > 5 else "0.5", 0.5),
-            "kexit": _fnum(cp[6] if len(cp) > 6 else "1.0", 1.0),
-            "chart": _inum(cp[7] if len(cp) > 7 else "1", 1),
-            "scale": _inum(cp[8] if len(cp) > 8 else "1", 1),
-            "us_inv": _fnum(cp[9] if len(cp) > 9 else "0", 0.0),
-            "ds_inv": _fnum(cp[10] if len(cp) > 10 else "0", 0.0),
-            "n_barrels": max(1, nb),
-            "name": cp[12] if len(cp) > 12 else "Culvert",
-            "depth_blk": _fnum(cp[14]) if len(cp) > 14 and cp[14] else None,
-            "barrel_stas": [(bar_stas[2 * k], bar_stas[2 * k + 1]) for k in range(max(1, nb)) if 2 * k + 1 < len(bar_stas)],
-            "bot_n": bot_n,
-        }
 
     i = 0
     while i < len(g_lines):
@@ -3519,21 +3836,15 @@ def _fmt_pairs_line(pairs: list[tuple[float, float]]) -> list[str]:
     return out
 
 
-def _inline_node_lines(st: dict, upstream: dict) -> list[str]:
-    """Write the structure node, gate groups, and crest in fixed-width .x format."""
+def _culvert_header(st: dict) -> str:
+    return _steady_i8(len(st["culvs"])) + _steady_l8(st["flap"] == 2) + _steady_l8(st["flap"] == 1)
+
+
+def _gate_lines(gates: list[dict]) -> list[str]:
     def fields(*values) -> str:
         return "".join(f"{v:>8}" if isinstance(v, str) else _f8(v) for v in values)
 
-    gates = st["gates"]
-    distance = st["distance"]
-    downstream = upstream["C"] - distance - st["ww"]
-    lines = [
-        f"NODE   5{st['rch'][:16]:<16}{st['rs'][:8]:<8}{'':24}{0:8d}{'':16}",
-        fields("F", st["wc"], st["submergence"], "T" if st["ogee"] else "F",
-               st["design_head"], st["spill_height"], "F", "F", "T", "F"),
-        fields("T" if gates else "F", len(gates), distance, st["ww"], downstream, "F", st["flap"], "F", "F", "F", "F", "F"),
-        "Section - Gate Data",
-    ]
+    lines = []
     # Geometry text stores width then height. The .x gate record uses height then width.
     for gate in gates:
         count = gate["openings"]
@@ -3548,6 +3859,27 @@ def _inline_node_lines(st: dict, upstream: dict) -> list[str]:
             "Section - Gate Centerline Data", fields(count),
             *_steady_wrap_floats10(gate["centers"]),
         ])
+    return lines
+
+
+def _inline_node_lines(st: dict, upstream: dict) -> list[str]:
+    """Write the structure node, gate groups, and crest in fixed-width .x format."""
+    def fields(*values) -> str:
+        return "".join(f"{v:>8}" if isinstance(v, str) else _f8(v) for v in values)
+
+    gates = st["gates"]
+    distance = st["distance"]
+    downstream = upstream["C"] - distance - st["ww"]
+    lines = [
+        f"NODE   5{st['rch'][:16]:<16}{st['rs'][:8]:<8}{'':24}{0:8d}{'':16}",
+        fields("F", st["wc"], st["submergence"], "T" if st["ogee"] else "F",
+               st["design_head"], st["spill_height"], "F", "F", "T", "F"),
+        fields("T" if gates else "F", len(gates), distance, st["ww"], downstream, "F", 0, "F", "F", "T" if st["culvs"] else "F", "F", "F"),
+        "Section - Gate Data",
+    ]
+    lines.extend(_gate_lines(gates))
+    if st["culvs"]:
+        lines.extend(["Inline Structure Culverts", _culvert_header(st), *_culvert_lines(st["culvs"])])
     lines.extend([fields(1, "F"), fields(len(st["prof"])), *_fmt_pairs_line(st["prof"])])
     return lines
 
@@ -3809,9 +4141,10 @@ def _generate_x_and_b_from_text(
                 nodes.append(xs)
                 i = j
                 continue
-            elif ntype == 5:
-                i, structure = _parse_structure(g_lines, i, ntype, cur_river, cur_reach, rs)
-                nodes.append({"type": 5, "river": cur_river, "reach": cur_reach, "rs": rs, "structure": structure})
+            elif ntype in (2, 3, 5):
+                parse = _crossing if ntype in (2, 3) else _parse_structure
+                i, structure = parse(g_lines, i, ntype, cur_river, cur_reach, rs)
+                nodes.append({"type": ntype, "river": cur_river, "reach": cur_reach, "rs": rs, "structure": structure})
                 continue
             elif ntype == 6:
                 lw: dict = {
@@ -3833,7 +4166,10 @@ def _generate_x_and_b_from_text(
                     if sub.startswith(("Type RM Length", "Storage Area=", "River Reach=", "Connection=")):
                         break
                     if sub.startswith("Lateral Weir End="):
-                        lw["end"] = sub.split("=")[1].split(",")[-1].strip()
+                        target = [v.strip() for v in sub.split("=", 1)[1].split(",")]
+                        lw["end"] = target[3] if len(target) > 3 else ""
+                        if not lw["end"] and any(target[:3]):
+                            raise ValueError(f"侧向结构 {rs} 连接另一条河道，尚不支持重建该连接的水力边界")
                     elif sub.startswith("Lateral Weir WD="):
                         lw["wd"] = float(sub.split("=")[1].strip())
                     elif sub.startswith("Lateral Weir Coef="):
@@ -3864,6 +4200,7 @@ def _generate_x_and_b_from_text(
                         if len(p2) >= 2 and p2[0].strip():
                             lw["tw"].append((_inum(p2[0], 0), _fnum(p2[1], 0.0)))
                     j += 1
+                _, lw["structure"] = _parse_structure(g_lines, i, ntype, cur_river, cur_reach, rs)
                 nodes.append(lw)
                 i = j
                 continue
@@ -3885,14 +4222,19 @@ def _generate_x_and_b_from_text(
     n_sa = len(sas)
     sa_idx_map = {str(sa["name"]): idx + 1 for idx, sa in enumerate(sas)}
     sa_2d_names = {str(sa["name"]) for sa in sas if sa["is_2d"]}
-    rs_to_gnode: dict[str, int] = {}
+    rs_to_gnode: dict[tuple[str, str, str], int] = {}
     for idx_n, nd in enumerate(nodes):
         if nd["type"] == 1:
-            rs_to_gnode[nd["rs"].strip()] = n_sa + idx_n + 1
+            rs_to_gnode[nd["river"], nd["reach"], nd["rs"].strip()] = n_sa + idx_n + 1
 
     for nd in nodes:
         if nd["type"] == 6:
-            nd["hw_pairs"] = [(rs_to_gnode[r], s) for r, s in nd["hw"] if r in rs_to_gnode]
+            nd["hw_pairs"] = []
+            for station, distance in nd["hw"]:
+                key = (nd["river"], nd["reach"], station)
+                if key not in rs_to_gnode:
+                    raise ValueError(f"侧向结构 {nd['rs']} 找不到上游断面 {station}")
+                nd["hw_pairs"].append((rs_to_gnode[key], distance))
             nd["tw_sa_idx"] = sa_idx_map.get(nd["end"], 0)
             if nd["end"] in sa_2d_names and geom_hdf_path.exists():
                 min_se = nd["se"][0][0] if nd["se"] else None
@@ -3912,8 +4254,21 @@ def _generate_x_and_b_from_text(
     total_se = sum(len(n["sta_elev"]) for n in nodes if n["type"] == 1)
     n_lw = sum(1 for n in nodes if n["type"] == 6)
     node_numbers = {(nd["river"], nd["reach"], nd["rs"]): n_sa + i + 1 for i, nd in enumerate(nodes)}
+    n_culv_groups = sum(len(nd["structure"]["culvs"]) for nd in nodes if "structure" in nd)
+    n_culv_sites = sum(bool(nd["structure"]["culvs"]) for nd in nodes if "structure" in nd)
+    n_bridges = sum(nd["type"] == 3 for nd in nodes)
+    n_crossings = sum(nd["type"] in (2, 3) for nd in nodes)
     n_inline = sum(nd["type"] == 5 for nd in nodes)
     for idx, nd in enumerate(nodes):
+        if nd["type"] in (2, 3):
+            if idx == 0 or idx+1 == len(nodes) or any(
+                neighbor["type"] != 1 or neighbor["river"] != nd["river"] or neighbor["reach"] != nd["reach"]
+                for neighbor in (nodes[idx-1], nodes[idx+1])
+            ):
+                raise ValueError(f"桥涵 {nd['rs']} 缺少相邻的上下游断面")
+            nd["records"], extra_n, extra_z = _crossing_lines(nd["structure"], nodes[idx-1], nodes[idx+1])
+            total_mann += extra_n
+            total_se += extra_z
         if nd["type"] == 5:
             if not idx or nodes[idx - 1]["type"] != 1:
                 raise ValueError(f"Missing upstream cross section at {nd['rs']}")
@@ -3933,7 +4288,7 @@ def _generate_x_and_b_from_text(
     if not loss_rows:
         loss_rows.append(f"{0:8d}{0:8d}{first_reach_node:8d}")
     n_losses = len(loss_rows)
-    n_total_nodes = last_reach_node + 2 * n_inline
+    n_total_nodes = last_reach_node + 2 * n_inline + 4 * n_culv_sites + 8 * n_bridges + n_lw
     reaches, n_junc, junction_lines, reach_lines, inlets, outlets = _unsteady_reaches(
         g_lines, nodes, first_reach_node
     )
@@ -3944,7 +4299,7 @@ def _generate_x_and_b_from_text(
         "Section - Arrays Sizes",
         f"{short_id:<64s}"[:64],
         f"{n_reach:8d}{n_losses:8d}{n_junc:8d}{total_mann:8d}{total_se:8d}{'F':>8s}",
-        f"{last_reach_node:8d}{n_total_nodes:8d}{0:8d}{0:8d}{0:8d}{0:8d}{n_lw + n_inline:8d}{0:8d}",
+        f"{last_reach_node:8d}{n_total_nodes:8d}{2 * n_bridges:8d}{n_culv_sites + n_bridges:8d}{n_bridges:8d}{n_culv_groups:8d}{n_lw + n_inline + n_crossings:8d}{0:8d}",
         f"{0:8d}{n_inline:8d}{0:8d}{'F':>8s}{'T':>8s}{n_lw:8d}{0:8d}{0:8d}{n_sa:8d}{0:8d}{0:8d}{0:8d}",
         f"{0:8d}{0:8d}{'F':>8s}{'F':>8s}{0:8d}{0:8d}{0:8d}{'F':>8s}{0:8d}{0:8d}{'F':>8s}",
         f"{0:8d}",
@@ -3983,6 +4338,8 @@ def _generate_x_and_b_from_text(
             x_lines.append(f"{1:8d}{'F':>8s}")
             x_lines.append(f"{len(n['sta_elev']):8d}")
             x_lines.extend(_fmt_pairs_line(n["sta_elev"]))
+        elif n["type"] in (2, 3):
+            x_lines.extend(n["records"])
         elif n["type"] == 5:
             upstream = nodes[node_index - 1]
             x_lines.extend(_inline_node_lines(n["structure"], upstream))
@@ -4003,9 +4360,11 @@ def _generate_x_and_b_from_text(
             rs_s = n["rs"].ljust(8)[:8]
             x_lines.append(f"NODE   6{reach_name:<16s}{rs_s}{'':32s}{0:8d}{'':16s}")
             x_lines.append(f"{'F':>8s}{_f8(n['coef'])}{'     .98':>8s}{'F':>8s}{'':16s}{'F':>8s}{'F':>8s}{'T':>8s}{'F':>8s}")
+            st = n["structure"]
             x_lines.append(
-                f"{_f8(n['coef'])}{len(n['se']):8d}{'T':>8s}{4:8d}{0:8d}{'F':>8s}{0:8d}{'F':>8s}"
-                f"{'     .02':>8s}{'F':>8s}{'F':>8s}{'F':>8s}{'F':>8s}{'':16s}{_f8(n['wd'])}{'':8s}{'F':>8s}{'F':>8s}{0:8d}"
+                f"{_f8(n['coef'])}{len(n['se']):8d}{'T':>8s}{4:8d}{_f8(st['lw_dist'])}"
+                f"{_steady_l8(bool(st['gates']))}{len(st['gates']):8d}{'F':>8s}"
+                f"{'     .02':>8s}{_steady_l8(bool(st['culvs']))}{'F':>8s}{'F':>8s}{'F':>8s}{'':16s}{_f8(n['wd'])}{'':8s}{'F':>8s}{'F':>8s}{0:8d}"
             )
             hw_n = len(n["hw_pairs"])
             tw_n = len(n["tw_pairs"])
@@ -4017,6 +4376,9 @@ def _generate_x_and_b_from_text(
             x_lines.extend(_fmt_pairs_line(n["se"]))
             x_lines.append(" 3.4E+38")
             x_lines.append("Section - Gate Data")
+            x_lines.extend(_gate_lines(st["gates"]))
+            if st["culvs"]:
+                x_lines.extend([_culvert_header(st), *_culvert_lines(st["culvs"])])
 
     x_out = out_dir / f"{stem}.x{pnum}"
     if geometry_workfile is not None:
@@ -4140,7 +4502,10 @@ def _generate_x_and_b_from_text(
                 for pos in range(0, len(ln), 8):
                     tok = ln[pos : pos + 8].strip()
                     if tok:
-                        cur_gate["vals"].append(_fnum(tok, 0.0))
+                        opening = float(tok)
+                        if not math.isfinite(opening) or abs(opening) >= 1e30:
+                            raise ValueError(f"闸门 {cur_gate['name']} 的开度过程存在缺测值")
+                        cur_gate["vals"].append(opening)
                 if len(cur_gate["vals"]) >= go_n:
                     cur_gate["vals"] = cur_gate["vals"][:go_n]
                     in_go = False
@@ -4155,10 +4520,19 @@ def _generate_x_and_b_from_text(
             }
             gate_blocks.append(cur_gate)
             continue
+        if ln.startswith("Gate Use DSS=") and cur_gate is not None and ln.split("=", 1)[1].strip().lower() in ("true", "1"):
+            raise ValueError(f"闸门 {cur_gate['name']} 需要从 DSS 载入开度过程，请提供配套的边界工作文件")
+        if ln.startswith("Gate Use Fixed Start Time=") and cur_gate is not None:
+            cur_gate["fixed"] = ln.split("=", 1)[1].strip().lower() in ("true", "1")
+        if ln.startswith("Gate Fixed Start Date/Time=") and cur_gate is not None and cur_gate.get("fixed"):
+            date, clock = ln.split("=", 1)[1].split(",")
+            fixed = _parse_ras_dt(date.strip(), clock.strip())
+            cur_gate["offset"] = (fixed - _parse_ras_dt(*b_start.split())).total_seconds() / 3600
         if ln.startswith("Gate Time Interval=") and cur_gate is not None:
             cur_gate["hours"] = _interval_days(ln.split("=", 1)[1]) * 24
         if ln.startswith("Gate Openings=") and cur_gate is not None:
             go_n = _inum(ln.split("=", 1)[1].strip().split()[0], 0)
+            cur_gate["count"] = go_n
             in_go = go_n > 0
             continue
         if ln.startswith("Flow Hydrograph=") and key in inlets:
@@ -4272,6 +4646,11 @@ def _generate_x_and_b_from_text(
         f"{_f8(_fnum(p_kv.get('UNET Froude Limit'), 0.8))}{1:8d}",
         "Number of Gate Groups and Internal Boundaries with Gates",
     ])
+    for gate in gate_blocks:
+        if len(gate["vals"]) != gate.get("count", 0):
+            raise ValueError(f"闸门 {gate['name']} 的开度记录数量与声明不符")
+        if gate.get("fixed") and "offset" not in gate:
+            raise ValueError(f"闸门 {gate['name']} 缺少开度过程起始时间")
     active_gates = [g for g in gate_blocks if g["vals"]]
     if active_gates:
         # Group multiple gate groups belonging to the same structure (river, reach, rs)
@@ -4291,12 +4670,12 @@ def _generate_x_and_b_from_text(
             node_id = (node_numbers.get((g_riv, g_rch, g_rs)) if g_rch or g_rs
                        else connection_nodes.get(g_riv))
             if node_id is None:
-                raise ValueError(f"Gate location missing from geometry: {g_riv}, {g_rch}, {g_rs}")
+                raise ValueError(f"在几何文件中找不到闸门位置 {g_riv} {g_rch} {g_rs}".rstrip())
             b_lines.append(f"{node_id:8d}{len(grp_list):8d}{'T':>8s}{'F':>8s}{'F':>8s}")
             for g in grp_list:
                 b_lines.append(f"Gate:{g['name'][:12]:<12s}")
                 b_lines.append(f"{len(g['vals']):8d}")
-                b_lines.extend(_fmt_pairs_line([(idx * g.get("hours", 1.0), val) for idx, val in enumerate(g["vals"])]))
+                b_lines.extend(_fmt_pairs_line([(g.get("offset", 0.0) + idx * g.get("hours", 1.0), val) for idx, val in enumerate(g["vals"])]))
     else:
         b_lines.append(f"{0:8d}{0:8d}{0:8d}{len(navigation_dams):8d}")
     for dam in navigation_dams:
@@ -4437,6 +4816,49 @@ def finalize_unsteady_boundaries(staged: dict) -> None:
             raise ValueError("二维区域的降雨过程未写入计算文件，请检查区域名称和几何节点表。")
 
 
+def _check_breach_targets(plan: Path, geometry: Path) -> None:
+    """Reject active breaches before touching prior results, ignoring stale locations."""
+    targets = []
+    for line in plan.read_text(encoding="latin-1").splitlines():
+        if not line.startswith("Breach Loc="):
+            continue
+        fields = [x.strip().lower() for x in line.split("=", 1)[1].split(",")] + [""] * 5
+        if fields[3] in ("false", "0", "f"):
+            continue
+        if fields[3] not in ("true", "1", "-1", "t") or not (fields[4] or all(fields[:3])):
+            raise ValueError("无法识别溃口位置或启用状态，请检查方案文件。")
+        targets.append(fields)
+    if not targets:
+        return
+    if not geometry.is_file():
+        raise ValueError("未找到几何文件，无法核实溃口位置。")
+    reach = ("", "")
+    known = False
+    for line in geometry.read_text(encoding="latin-1").splitlines():
+        if not line.startswith(("River Reach=", "Connection=", "Type RM Length L Ch R =")):
+            continue
+        parts = [x.strip().lower() for x in line.split("=", 1)[1].split(",")]
+        if line.startswith("River Reach="):
+            reach = tuple(parts[:2])
+            continue
+        if line.startswith("Connection="):
+            match = parts[0] and any(t[4] == parts[0] for t in targets)
+        else:
+            if len(parts) < 2 or not parts[0].isdigit():
+                raise ValueError("无法识别几何节点，无法核实溃口位置。")
+            if int(parts[0]) not in (5, 6):
+                known = True
+                continue
+            match = any(reach == tuple(t[:2]) and
+                        (parts[1] == t[2] or abs(_fnum(parts[1], math.nan) - _fnum(t[2], math.nan)) < 1e-7)
+                        for t in targets)
+        if match:
+            raise ValueError("当前几何中的结构启用了溃口，暂不支持溃口发展计算。已停止计算，以免产生坝体完好的错误结果。")
+        known = True
+    if not known:
+        raise ValueError("无法核实溃口位置，请检查几何文件。")
+
+
 def stage_plan(
     project_dir: Path | str,
     plan_ext: str,
@@ -4498,6 +4920,9 @@ def stage_plan(
         mode = "quasised"
     else:
         mode = "unsteady_sediment" if sext else "unsteady"
+
+    if mode.startswith("unsteady"):
+        _check_breach_targets(plan_src, src_dir / f"{stem}.{gext}")
 
     # Copy project files (skip stale runtime outputs, unrelated HDFs, and .dss)
     keep_hdfs = {f"{stem}.{gext}.hdf".lower(), f"{stem}.{flow_ref}.hdf".lower()}

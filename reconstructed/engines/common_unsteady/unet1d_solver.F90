@@ -124,6 +124,7 @@ module unet1d_solver
     real(real64) :: sill_design_head = 0.0d0
     real(real64) :: open_exp = 1.0d0
     real(real64) :: head_exp = 0.5d0
+    real(real64), allocatable :: centers(:)
     integer :: bc_idx = 0
     logical :: use_ctrl_open = .false.
     logical :: sill_head = .false.
@@ -527,12 +528,13 @@ contains
     real(real64) :: z1, z2, dh, dir_s, q_ff, q_sub, tw_lo, tw_hi, w, q0, q1
     integer :: k, nc
     proptab_flow_sub = 0.0d0
+    if (st%flap_gates == 2 .and. z_us >= z_ds) return
     if (.not. st%has_pt .or. st%pt_nc < 1) return
     if (abs(z_us - z_ds) <= 1.0d-7) return
     if (z_us >= z_ds) then
       dir_s = 1.0d0; z1 = z_us; z2 = z_ds
     else
-      if (st%flap_gates /= 0) return
+      if (st%flap_gates == 1) return
       dir_s = -1.0d0; z1 = z_ds; z2 = z_us
     end if
     dh = z1 - z2
@@ -690,6 +692,10 @@ contains
     if (st%has_pt) then
       culvert_flow_sub = proptab_flow_sub(z_us, z_ds, st); return
     end if
+    if (st%flap_gates == 2 .and. z_us >= z_ds) then
+      culvert_flow_sub = 0.0d0
+      return
+    end if
     if (st%culv_nbar <= 0 .or. st%culv_rise <= 1.0d-3) then
       culvert_flow_sub = 0.0d0; return
     end if
@@ -711,7 +717,7 @@ contains
     if (z_us >= z_ds) then
       dir_s = 1.0d0; z1 = z_us; z2 = z_ds; inv1 = st%culv_z_us; inv2 = st%culv_z_ds
     else
-      if (st%flap_gates /= 0) then
+      if (st%flap_gates == 1) then
         culvert_flow_sub = 0.0d0; return
       end if
       dir_s = -1.0d0; z1 = z_ds; z2 = z_us; inv1 = st%culv_z_ds; inv2 = st%culv_z_us
@@ -1086,13 +1092,16 @@ contains
   !> Evaluate lateral structure discharge (weir segments + culvert groups) assigned specifically to river cell `ii`.
   !> Summing over ii = st%xs_us .. st%xs_end gives the exact total lateral exchange into/out of the connected SA.
   real(real64) function lateral_struct_cell_q(ii, st, str_i, xs, zv, z_sa, prof_sta, prof_elev, &
-       cgs, ncg, g, phi_u) result(q_cell)
+       cgs, ncg, g, phi_u, gates) result(q_cell)
     integer, intent(in) :: ii, str_i, ncg
     type(struct_conn_t), intent(in) :: st
     type(xs_geom_t), intent(in) :: xs(:)
     real(real64), intent(in) :: zv(:), z_sa, prof_sta(:), prof_elev(:), g, phi_u
     type(culv_grp_t), intent(in) :: cgs(:)
 
+    type(gate_grp_t), optional, intent(in) :: gates(:)
+    integer :: gi, opening
+    real(real64) :: distance, fraction, headwater
     type(struct_conn_t) :: tmp_st
     integer :: cc, k, i0, np, ci, xs_e
     real(real64) :: d0, d1, len_c, s0, s_tot, seg_a, seg_b, ov_a, ov_b, ds, fa, fb
@@ -1194,6 +1203,28 @@ contains
         z_hw = zv(ii) + min(1.0d0, max(0.0d0, (0.5d0 * (ov_a + ov_b) - d0) / len_c)) * (zv(ii + 1) - zv(ii))
         q_cell = q_cell + weir_flow_sub(z_hw, z_sa, st%weir_elev, st%weir_coef, ov_b - ov_a)
       end if
+    end if
+
+    ! Route each lateral gate opening from its own river cell. The river
+    ! and storage residuals call this same function with opposite signs.
+    if (present(gates)) then
+      do gi = 1, size(gates)
+        associate (gate => gates(gi))
+          if (gate%str_idx /= str_i .or. .not. gate%use_ctrl_open) cycle
+          if (.not. allocated(gate%centers)) then
+            if (ii == st%xs_us) q_cell = q_cell + gate_flow_sub(zv(ii), z_sa, gate, gate%ctrl_open, g)
+            cycle
+          end if
+          do opening = 1, gate%openings
+            distance = st%hw_dist + gate%centers(opening)
+            if (distance < d0 .and. ii /= st%xs_us) cycle
+            if (distance >= d1 .and. ii /= xs_e) cycle
+            fraction = max(0.d0, min(1.d0, (distance - d0) / len_c))
+            headwater = (1.d0 - fraction) * zv(ii) + fraction * zv(ii+1)
+            q_cell = q_cell + gate_flow_sub(headwater, z_sa, gate, gate%ctrl_open, g) / gate%openings
+          end do
+        end associate
+      end do
     end if
 
     ! 2. Lateral culvert groups placed at their exact river station d_culv = hw_dist + sta
@@ -1324,6 +1355,21 @@ contains
             call parse_f64_str(fields(13), des_hd, ok)
             if (ok .and. des_hd > 0.0d0) ggs(i)%sill_design_head = des_hd
           end if
+          exit
+        end do
+      else if (cur_st > 0 .and. cur_type == 6 .and. index(line, 'LW Gate Name') == 1) then
+        read(iu, '(A)', iostat=ios) next_line
+        if (ios /= 0) exit
+        call parse_comma_fields(next_line, 16, fields, nf)
+        if (nf < 14) cycle
+        do i = 1, ngg
+          if (ggs(i)%str_idx /= cur_st .or. .not. str_ieq(ggs(i)%name, fields(1))) cycle
+          call parse_i32_str(fields(14), ci, ok)
+          if (.not. ok .or. ci /= ggs(i)%openings .or. ci < 1) exit
+          if (allocated(ggs(i)%centers)) deallocate(ggs(i)%centers)
+          allocate(ggs(i)%centers(ci))
+          read(iu, '(10F8.0)', iostat=ios) ggs(i)%centers
+          if (ios /= 0) deallocate(ggs(i)%centers)
           exit
         end do
       else if (cur_st > 0 .and. cur_type == 6 .and. index(line, 'LW Culv=') == 1) then
@@ -2863,6 +2909,11 @@ contains
               bw_span_d = max(bw_span_d, strs(i)%hw_dist + cgs(k)%sta)
             end if
           end do
+          do k = 1, ngg
+            if (ggs(k)%str_idx == i .and. allocated(ggs(k)%centers)) then
+              bw_span_d = max(bw_span_d, strs(i)%hw_dist + maxval(ggs(k)%centers))
+            end if
+          end do
           bw_dx = 0.0d0
           bw_cc = strs(i)%xs_us
           do while (bw_cc < nxs)
@@ -3516,6 +3567,18 @@ contains
         warmup_ramp = 1.0d0
       end if
 
+      ! Use the same opening in the reach and storage residuals throughout
+      ! the nonlinear solve. Rules may supersede a prescribed opening.
+      do gi_k = 1, ngg
+        i = ggs(gi_k)%str_idx
+        if (i < 1 .or. i > nst) cycle
+        if (strs(i)%kind /= 2 .or. strs(i)%sa_idx < 1) cycle
+        k = ggs(gi_k)%bc_idx
+        if (k < 1 .or. k > nbc) cycle
+        ggs(gi_k)%use_ctrl_open = .true.
+        ggs(gi_k)%ctrl_open = eval_ts(bcs(k), t_curr)
+      end do
+
       ! Hold initial openings during warmup. Apply flow controls at the
       ! beginning of the step, with gate motion limited over the actual dt.
       do nd_i = 1, n_nd
@@ -3760,8 +3823,7 @@ contains
                 tail_stage = sa(strs(k)%sa_idx)%z_curr
                 do j = i, min(nxs - 1, max(i, strs(k)%xs_end))
                   q_g_lat = lateral_struct_cell_q(j, strs(k), k, xs, z_curr, tail_stage, &
-                                                  prof_sta, prof_elev, cgs, ncg, g, phi_u)
-                  if (j == i) q_g_lat = q_g_lat + lateral_gate_flow(z_curr(i), tail_stage, k, ggs, ngg, g)
+                                                  prof_sta, prof_elev, cgs, ncg, g, phi_u, ggs(:ngg))
                   q_lat_div(j) = q_lat_div(j) + max(0.0d0, q_g_lat)
                 end do
               else if (strs(k)%has_lateral_gate) then
@@ -4308,10 +4370,7 @@ contains
             ii >= strs(k2)%xs_us .and. ii <= max(strs(k2)%xs_us, strs(k2)%xs_end)) then
           if (strs(k2)%sa_idx >= 1) then
             q_lat_i = q_lat_i + warmup_ramp * lateral_struct_cell_q(ii, strs(k2), k2, xs, zv, &
-                      zsav(strs(k2)%sa_idx), prof_sta, prof_elev, cgs, ncg, g, phi_u)
-            if (ii == strs(k2)%xs_us) then
-              q_lat_i = q_lat_i + warmup_ramp * lateral_gate_flow(zv(ii), zsav(strs(k2)%sa_idx), k2, ggs, ngg, g)
-            end if
+                      zsav(strs(k2)%sa_idx), prof_sta, prof_elev, cgs, ncg, g, phi_u, ggs(:ngg))
           else if (strs(k2)%has_lateral_gate .and. ii == strs(k2)%xs_us) then
             q_lat_i = q_lat_i + warmup_ramp * (weir_flow_profile_sub(zv(ii), zv(ii+1), strs(k2)%lowest_invert, &
                       strs(k2), prof_sta, prof_elev) + &
@@ -4322,7 +4381,7 @@ contains
         if (strs(k2)%kind == 2 .and. strs(k2)%sa_idx >= 1 .and. strs(k2)%xs_us >= 1 .and. &
             ii >= strs(k2)%xs_us .and. ii <= max(strs(k2)%xs_us, strs(k2)%xs_end)) then
           q_lat_i = q_lat_i + warmup_ramp * lateral_struct_cell_q(ii, strs(k2), k2, xs, zv, &
-                    zsav(strs(k2)%sa_idx), prof_sta, prof_elev, cgs, ncg, g, phi_u)
+                    zsav(strs(k2)%sa_idx), prof_sta, prof_elev, cgs, ncg, g, phi_u, ggs(:ngg))
         end if
 #endif
       end do
@@ -4488,11 +4547,8 @@ contains
         if (strs(k2)%kind == 2 .and. strs(k2)%sa_idx == ii .and. strs(k2)%xs_us >= 1) then
           do cc_l = strs(k2)%xs_us, min(nxs - 1, max(strs(k2)%xs_us, strs(k2)%xs_end))
             q_net = q_net + warmup_ramp * lateral_struct_cell_q(cc_l, strs(k2), k2, xs, zv, &
-                    zsav(ii), prof_sta, prof_elev, cgs, ncg, g, phi_u)
+                    zsav(ii), prof_sta, prof_elev, cgs, ncg, g, phi_u, ggs(:ngg))
           end do
-#ifdef RAS_WITH_SEDIMENT
-          q_net = q_net + warmup_ramp * lateral_gate_flow(zv(strs(k2)%xs_us), zsav(ii), k2, ggs, ngg, g)
-#endif
         else if (strs(k2)%kind == 3) then
           if (strs(k2)%sa_us == ii .or. strs(k2)%sa_ds == ii) then
             q_w = warmup_ramp * (weir_flow_profile_sub(zsav(strs(k2)%sa_us), zsav(strs(k2)%sa_us), zsav(strs(k2)%sa_ds), &

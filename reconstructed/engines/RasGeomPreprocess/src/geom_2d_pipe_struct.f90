@@ -1,5 +1,6 @@
 module geom_2d_pipe_struct_mod
   use iso_c_binding
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use geom_preprocess_htab_subgrid_engine
   implicit none
   private
@@ -1973,7 +1974,7 @@ contains
       call compute_and_write_one_struct_htab(fid, is_si, i, ib_num, snn_id(i), st_type(i), trim(tbl_path), &
         n_prof, prof_data, n_pdat, pier_data, &
         n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
-        n_bc, bc_sid, bc_siocd, &
+        n_bc, bc_sid, bc_sicd, bc_siocd, &
         n_pr, pr_sid, pr_idx, pr_cnt, &
         n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
         n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
@@ -2000,7 +2001,7 @@ contains
   subroutine compute_and_write_one_struct_htab(fid, is_si, st_idx, ib_num, snn_id, st_type, tbl_path, &
       n_prof, prof_data, n_pdat, pier_data, &
       n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
-      n_bc, bc_sid, bc_siocd, &
+      n_bc, bc_sid, bc_sicd, bc_siocd, &
       n_pr, pr_sid, pr_idx, pr_cnt, &
       n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
       n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
@@ -2016,7 +2017,7 @@ contains
     integer(c_int32_t), intent(in) :: uxi(*), uxc(*), ubi(*), ubc(*), uwi(*), uwc(*), uli(*), ulc(*), &
       dxi(*), dxc(*), umi(*), umc(*), &
       bc_sid(*), pr_sid(*), pr_idx(*), pr_cnt(*), cu_sid(*), cu_shp(*), cu_bar(*), gt_sid(*), gt_open(*)
-    real(c_float), intent(in) :: bc_siocd(*), &
+    real(c_float), intent(in) :: bc_sicd(*), bc_siocd(*), &
       cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
       gt_wid(*), gt_ht(*), gt_inv(*), gt_oc(*), &
       us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, hw_max_in, tw_max_in, q_max_in, &
@@ -2028,7 +2029,7 @@ contains
 
     integer :: n_ff, n_rc, n_rc_pts, n_curves, max_sub_pts, n_tot, i, j, k, sid0
     real(8) :: g, knn, u_sc, z_min, z_max_hw, z_max_tw, qmax_use, hw_lo, hw_hi, hw_mid, q_calc, q_tgt, tw_val
-    real(8) :: z_low_cord, br_width_eff, z_weir_min, cd_pres, ke_br, s_lid, z_lid, z_bot_i
+    real(8) :: z_low_cord, br_width_eff, z_weir_min, cd_pres, cd_inlet, ke_br, s_lid, z_lid, z_bot_i
     integer :: np_us, np_ds, n_op_pts, n_w_pts, n_l_pts, i_us, i_lid
     real(8) :: us_s(512), us_z(512), us_n(512), ds_s(512), ds_z(512), ds_n(512)
     real(8) :: op_s(256), op_z_bot(256), op_z_top(256), wr_s(256), wr_z(256)
@@ -2174,18 +2175,23 @@ contains
     z_min = 1.0d30
     if (n_op_pts >= 2) z_min = min(z_min, minval(op_z_bot(1:n_op_pts)))
     if (np_us >= 2) z_min = min(z_min, minval(us_z(1:np_us)))
+    ! The first forward-flow ordinate is the upstream culvert invert.
+    ! Adjacent channel sections can extend below an elevated inlet.
+    if (index(st_type, 'Culvert') == 1 .and. any(cu_sid(1:n_cu) == sid0)) z_min = z_weir_min
     do j = 1, n_cu
-      if (cu_sid(j) == sid0) z_min = min(z_min, dble(cu_usi(j)), dble(cu_dsi(j)))
+      if (cu_sid(j) == sid0) z_min = min(z_min, dble(cu_usi(j)))
     end do
     do j = 1, n_gt
       if (gt_sid(j) == sid0) z_min = min(z_min, dble(gt_inv(j)))
     end do
     if (z_min > 1.0d20) z_min = min(z_weir_min, 0.0d0)
 
+    cd_inlet = 0.5d0
     cd_pres = 0.8d0; ke_br = dble(br_c) + dble(br_e)
     do j = 1, n_bc
       if (bc_sid(j) == sid0) then
-        cd_pres = max(0.3d0, dble(bc_siocd(j)))
+        if (ieee_is_finite(bc_siocd(j)) .and. bc_siocd(j) > 0) cd_pres = dble(bc_siocd(j))
+        if (ieee_is_finite(bc_sicd(j)) .and. bc_sicd(j) > 0) cd_inlet = dble(bc_sicd(j))
       end if
     end do
     br_width_eff = max(10.0d0, dble(w_wid))
@@ -2202,7 +2208,7 @@ contains
     n_rc_pts = max(5, min(60, n_rc_pts_in))
 
     z_max_hw = dble(hw_max_in)
-    if (z_max_hw <= z_min + 0.5d0) then
+    if (.not. ieee_is_finite(z_max_hw) .or. z_max_hw <= z_min + 0.5d0) then
       if (np_us >= 2) then
         z_max_hw = maxval(us_z(1:np_us))
       else
@@ -2210,17 +2216,17 @@ contains
       end if
     end if
     z_max_tw = dble(tw_max_in)
-    if (z_max_tw <= z_min + 0.5d0) z_max_tw = z_max_hw
+    if (.not. ieee_is_finite(z_max_tw) .or. z_max_tw <= z_min + 0.5d0) z_max_tw = z_max_hw
 
     qmax_use = dble(q_max_in)
-    if (qmax_use <= 1.0d-3) then
+    if (.not. ieee_is_finite(qmax_use) .or. qmax_use <= 1.0d-3) then
       qmax_use = eval_struct_q(z_max_hw, z_min, sid0, st_type, g, knn, br_width_eff, &
         np_us, us_s, us_z, us_n, np_ds, ds_s, ds_z, ds_n, &
         n_op_pts, op_s, op_z_bot, op_z_top, n_w_pts, wr_s, wr_z, &
         z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
         n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
         n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true.)
+        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet)
     end if
     qmax_use = max(qmax_use, 10.0d0)
 
@@ -2246,7 +2252,7 @@ contains
             z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
             n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
             n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true.)
+            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet)
           if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
         end do
         hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2277,7 +2283,7 @@ contains
               z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
               n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
               n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false.)
+              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet)
             if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
           end do
           hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2401,7 +2407,9 @@ contains
       z_low_cord, z_weir_min, c_weir, max_subm, cd_pres, ke_br, &
       n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
       n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free)
+      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free, inlet_coef)
+    real(8), optional, intent(in) :: inlet_coef
+    real(8) :: cd_up
     real(8), intent(in) :: hw, tw, g, knn, w_eff, z_low_cord, z_weir_min, c_weir, max_subm, cd_pres, ke_br
     integer, intent(in) :: sid0, np_us, np_ds, n_op_pts, n_w_pts, n_pr, n_pdat, n_cu, n_gt
     character(len=*), intent(in) :: st_type
@@ -2463,14 +2471,15 @@ contains
             q_op = area_op * sqrt(2.0d0 * g * dh / max(1.0d0 + ke_br, 1.05d0))
           end if
         else
-          ! Sluice / submerged-orifice bridge pressure flow
-          if (is_free) then
-            h_sub = max(0.01d0, hw - 0.5d0 * (z_low_cord + z_bot_min))
-          else
-            h_sub = max(0.0d0, hw - max(tw, z_low_cord))
-            if (tw > z_low_cord) h_sub = max(0.0d0, hw - tw)
+          ! Limit discharge by both inlet and outlet controls. An unsubmerged
+          ! outlet does not set the downstream energy grade to the low chord.
+          cd_up = 0.5d0
+          if (present(inlet_coef)) cd_up = inlet_coef
+          h_sub = max(0.0d0, hw - 0.5d0 * (z_low_cord + z_bot_min))
+          q_op = cd_up * area_op * sqrt(2.0d0 * g * h_sub)
+          if (.not. is_free) then
+            q_op = min(q_op, cd_pres * area_op * sqrt(2.0d0 * g * max(0.0d0, hw - tw)))
           end if
-          q_op = cd_pres * area_op * sqrt(2.0d0 * g * h_sub)
         end if
       end if
       ! Bound flow by upstream/downstream XS conveyance when XS profiles available

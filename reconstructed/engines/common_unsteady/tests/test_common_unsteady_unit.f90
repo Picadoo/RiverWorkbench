@@ -671,6 +671,11 @@ contains
     st%flap_gates = 1
     q_c_flap = culvert_flow_sub(101.0d0, 105.0d0, st, g, phi_u)
     call assert_close('culvert flap gate blocks reverse flow', q_c_flap, 0.0d0, 1.0d-12, n_pass, n_fail)
+    st%flap_gates = 2
+    q_c_flap = culvert_flow_sub(101.0d0, 105.0d0, st, g, phi_u)
+    call assert_true('opposite flap allows reverse flow', q_c_flap < 0.0d0, n_pass, n_fail)
+    q_c_flap = culvert_flow_sub(105.0d0, 101.0d0, st, g, phi_u)
+    call assert_close('opposite flap blocks forward flow', q_c_flap, 0.0d0, 1.0d-12, n_pass, n_fail)
   end subroutine test_1d_weir_gate_culvert
 
   ! ==========================================================================
@@ -915,6 +920,7 @@ contains
   ! ==========================================================================
   subroutine test_1d_ogee_and_lateral_multicell(n_pass, n_fail)
     integer(c_int32_t), intent(inout) :: n_pass, n_fail
+    type(gate_grp_t) :: gates(1)
     real(real64) :: f_des, f_low, f_hi, f_sub, f_full
     type(xs_geom_t) :: xs(4)
     type(struct_conn_t) :: st
@@ -966,6 +972,30 @@ contains
          q2, 2.0d0 * 100.0d0 * (2.0d0 ** 1.5d0) + q_culv_exp, 1.0d-6, n_pass, n_fail)
     call assert_close('lateral multi-cell sum conserves exact total weir+culvert Q', &
          q_tot, q_weir_exp + q_culv_exp, 1.0d-6, n_pass, n_fail)
+    ! One opening at the shared boundary, one in the third cell.
+    gates(1)%str_idx = 1
+    gates(1)%openings = 2
+    gates(1)%width = 3.0d0
+    gates(1)%height = 5.0d0
+    gates(1)%invert = 100.0d0
+    gates(1)%use_ctrl_open = .true.
+    gates(1)%ctrl_open = 1.0d0
+    gates(1)%centers = [90.0d0, 220.0d0]
+    q_tot = gate_flow_sub(112.0d0, 105.0d0, gates(1), 1.0d0, g)
+    call assert_true('scheduled lateral gates pass flow', q_tot > 0.d0, n_pass, n_fail)
+    call assert_close('shared boundary is not counted in preceding cell', &
+         lateral_struct_cell_q(1, st, 1, xs, zv, 105.d0, prof_sta, prof_elev, cgs, 1, g, phi_u, gates), &
+         q1, 1.d-8, n_pass, n_fail)
+    call assert_close('gate center on river cell boundary', &
+         lateral_struct_cell_q(2, st, 1, xs, zv, 105.d0, prof_sta, prof_elev, cgs, 1, g, phi_u, gates), &
+         q2 + 0.5d0*q_tot, 1.d-8, n_pass, n_fail)
+    call assert_close('second gate shares discharge without duplicating group', &
+         lateral_struct_cell_q(3, st, 1, xs, zv, 105.d0, prof_sta, prof_elev, cgs, 1, g, phi_u, gates), &
+         q3 + 0.5d0*q_tot, 1.d-8, n_pass, n_fail)
+    gates(1)%ctrl_open = 0.d0
+    call assert_close('closed gate preserves weir and culvert', &
+         lateral_struct_cell_q(2, st, 1, xs, zv, 105.d0, prof_sta, prof_elev, cgs, 1, g, phi_u, gates), &
+         q2, 1.d-8, n_pass, n_fail)
   end subroutine test_1d_ogee_and_lateral_multicell
 
   ! ==========================================================================

@@ -53,6 +53,11 @@ program ras_unsteady_main
   call un_dss_set_message_level(0_c_int32_t)
   call get_project_prefix(arg1, arg2, proj_dir, proj_prefix, b_path, p_path, ic_path, bco_path)
   call load_unsteady_inputs(fid, arg1, arg2, params, bcs, nbc, gws, ngw)
+  if (params%active_breach) then
+    call un_h5_close(fid)
+    write(*, '(A)') 'Active breach evolution is unsupported. Simulation stopped before replacing existing results.'
+    stop 1
+  end if
 
   has_1d = h5_path_exists(fid, 'Geometry/Cross Sections/Attributes') .and. (.not. params%is_2d_only)
   has_2d = h5_path_exists(fid, 'Geometry/2D Flow Areas/Attributes')

@@ -154,6 +154,7 @@ module bfile_parser
     character(len=32)  :: units = 'US Customary'
     logical :: is_si = .false.
     logical :: is_2d_only = .false.
+    logical :: active_breach = .false.
     logical :: write_hdf5 = .true.
     logical :: write_dss = .false.
     character(len=32) :: start_str = '01Jan2000 0000'
@@ -988,6 +989,56 @@ contains
     str_ieq = (trim(ua) == trim(ub))
   end function str_ieq
 
+  ! A plan can retain breach records for a different geometry. Only
+  ! disregard an absent target after reading an identifiable geometry.
+  logical function breach_target_present(path, target) result(found)
+    character(len=*), intent(in) :: path, target(:)
+    character(len=512) :: record, value
+    character(len=64) :: parts(5)
+    integer :: unit, ios, count, kind
+    real(real64) :: sta, wanted
+    logical :: reach, known, ok, numeric
+    found = .true.
+    if (len_trim(target(5)) == 0 .and. any(len_trim(target(1:3)) == 0)) return
+    open(newunit=unit, file=trim(path), status='old', action='read', iostat=ios)
+    if (ios /= 0) return
+    reach = .false.
+    known = .false.
+    call parse_f64_str(target(3), wanted, numeric)
+    do
+      read(unit,'(A)',iostat=ios) record
+      if (ios /= 0) then
+        found = .not. (is_iostat_end(ios) .and. known)
+        exit
+      end if
+      if (index(record, 'Connection=') == 1) then
+        call parse_eq_val(record, value)
+        call parse_comma_fields(value, size(parts), parts, count)
+        if (len_trim(parts(1)) == 0) exit
+        known = .true.
+        if (str_ieq(parts(1),target(5))) exit
+      else if (index(record, 'River Reach=') == 1) then
+        call parse_eq_val(record, value)
+        call parse_comma_fields(value, size(parts), parts, count)
+        if (count < 2) exit
+        reach = str_ieq(parts(1),target(1)) .and. str_ieq(parts(2),target(2))
+      else if (index(record, 'Type RM Length L Ch R =') == 1) then
+        call parse_eq_val(record, value)
+        call parse_comma_fields(value, size(parts), parts, count)
+        call parse_i32_str(parts(1), kind, ok)
+        if (.not. ok .or. count < 2) exit
+        known = .true.
+        if (.not. reach .or. (kind /= 5 .and. kind /= 6)) cycle
+        if (str_ieq(parts(2),target(3))) exit
+        call parse_f64_str(parts(2), sta, ok)
+        if (ok .and. numeric) then
+          if (abs(sta-wanted) < 1.0d-7) exit
+        end if
+      end if
+    end do
+    close(unit)
+  end function breach_target_present
+
   subroutine load_unsteady_inputs(fid, tmp_hdf_path, x_arg, params, bcs, nbc, gws, ngw)
     integer(c_int32_t), intent(in) :: fid
     character(len=*), intent(in) :: tmp_hdf_path, x_arg
@@ -1102,6 +1153,19 @@ contains
           if (ios /= 0) exit
           if (index(line, 'Flow File=') == 1) then
             call parse_eq_val(line, flow_ext)
+          else if (index(line, 'Breach Loc=') == 1) then
+            call parse_eq_val(line, rhs)
+            call parse_comma_fields(rhs, size(fields), fields, nf)
+            call str_upper(fields(4))
+            select case (trim(adjustl(fields(4))))
+            case ('FALSE', 'F', '0')
+              cycle
+            case ('TRUE', 'T', '1', '-1')
+              g_path = trim(proj_dir)//trim(proj_prefix)//'.'//trim(adjustl(geom_ext))
+              if (len_trim(geom_ext) == 0 .or. breach_target_present(g_path, fields)) params%active_breach = .true.
+            case default
+              params%active_breach = .true.
+            end select
           else if (index(line, 'Geom File=') == 1) then
             call parse_eq_val(line, geom_ext)
           else if (index(line, 'Computation Interval=') == 1) then
@@ -1368,6 +1432,11 @@ contains
               end if
             end do
 
+          else if (trim(uline) == 'Breach Data') then
+            read(iu, '(A)', iostat=ios) line2
+            if (ios /= 0) exit
+            call parse_i32_str(line2(1:8), n, ok)
+            if (ok .and. n > 0) params%active_breach = .true.
           else if (index(uline, 'Hydrograph Data') == 1) then
             read(iu, '(A)', iostat=ios) line
             call parse_i32_str(line, n_q_hdr, ok)
