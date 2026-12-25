@@ -127,6 +127,7 @@ module unet1d_solver
     real(real64), allocatable :: centers(:)
     integer :: bc_idx = 0
     logical :: use_ctrl_open = .false.
+    integer :: head_reference = -1
     logical :: sill_head = .false.
     real(real64) :: ctrl_open = 0.0d0
   end type gate_grp_t
@@ -567,7 +568,11 @@ contains
     end if
     tw_lo = st%pt_hw(st%pt_idx(2) + 1)
     if (z2 <= tw_lo) then
-      proptab_flow_sub = dir_s * q_ff; return
+      ! Below the first tailwater ordinate, free flow is still bounded
+      ! by the available head drop. Continue the lowest submerged
+      ! curve in delta-head coordinates, as at the top of the table.
+      q_sub = max(0.0d0, interp_pt_curve(st, 2, tw_lo + dh))
+      proptab_flow_sub = dir_s * min(q_ff, q_sub); return
     end if
     tw_hi = st%pt_hw(st%pt_idx(nc) + 1)
     if (z2 >= tw_hi) then
@@ -652,7 +657,9 @@ contains
     else
       cd = merge(gg%radial_cd, gg%sluice_cd, gg%method == 0)
       driving_head = h1 - 0.5d0 * b_eff
-      if (gg%sill_head) driving_head = h1
+      ! Head Reference = 0 uses the sill, 1 the opening centre.
+      ! Preserve the previous routing convention when not specified.
+      if (gg%head_reference == 0 .or. (gg%head_reference < 0 .and. gg%sill_head)) driving_head = h1
       q_one = cd * gg%width * (b_eff ** gg%open_exp) * sqrt(2.0d0 * g_acc) * &
               (max(1.0d-6, driving_head) ** gg%head_exp)
       if (h2 > 0.5d0 * b_eff) then
@@ -660,10 +667,13 @@ contains
         sub_r = h2 / h1
         q_sub = gg%orif_cd * gg%width * b_eff * sqrt(2.0d0 * g_acc * max(0.0d0, h1 - h2))
         if (sub_r >= 0.8d0) then
-          q_one = min(q_one, q_sub)
+          q_one = q_sub
         else if (sub_r > 0.67d0) then
+          ! Hydraulic Reference Manual 7.0, Gated Spillways, transition flow.
+          ! Both terms use the same difference between energy and tailwater.
           sub_f = (sub_r - 0.67d0) / 0.13d0
-          q_one = (1.0d0 - sub_f) * q_one + sub_f * min(q_one, q_sub)
+          q_one = cd*gg%width*b_eff*sqrt(6.d0*g_acc*(h1-h2))
+          q_one = (1.d0-sub_f)*q_one+sub_f*q_sub
         end if
       end if
       if (h1 < 1.25d0 * b_eff) then
@@ -1054,7 +1064,9 @@ contains
   !> Evaluate total steady discharge across an inline 1D structure (kind 1=inline weir/gates/culverts/outlets,
   !> 4=culvert+weir or prop table, 5=bridge+weir or prop table) for given US/DS water levels.
   real(real64) function inline_struct_q(st, zu, zd, xs_u, xs_d, xval, prof_sta, prof_elev, &
-       ggs, ngg, cgs, ncg, str_i, bcs, t_curr, g, phi_u) result(qw)
+       ggs, ngg, cgs, ncg, str_i, bcs, t_curr, g, phi_u, approach_q) result(qw)
+    real(real64), optional, intent(in) :: approach_q
+    real(real64) :: gate_zu, gate_zd, energy_factor
     type(struct_conn_t), intent(in) :: st
     real(real64), intent(in) :: zu, zd, xval(:, :), prof_sta(:), prof_elev(:), t_curr, g, phi_u
     type(xs_geom_t), intent(in) :: xs_u, xs_d
@@ -1084,7 +1096,20 @@ contains
           else
             b_open = 0.0d0
           end if
-          qw = qw + gate_flow_sub(zu, zd, ggs(gi), b_open, g)
+          gate_zu = zu
+          gate_zd = zd
+          ! Add the velocity head at the approach section only. The
+          ! submerged orifice uses the water surface at the outlet.
+          if (present(approach_q) .and. ggs(gi)%method <= 1 .and. b_open > 0.d0) then
+            if (zu > zd .and. approach_q > 0.d0 .and. zu > xs_u%z_min) then
+              call interp_htab(xs_u, xval, zu, au, ku, twu, acu, btu, energy_factor)
+              if (au > 0.d0) gate_zu = zu + energy_factor*(approach_q/au)**2/(2.d0*g)
+            else if (zd > zu .and. approach_q < 0.d0 .and. zd > xs_d%z_min) then
+              call interp_htab(xs_d, xval, zd, au, ku, twu, acu, btu, energy_factor)
+              if (au > 0.d0) gate_zd = zd + energy_factor*(approach_q/au)**2/(2.d0*g)
+            end if
+          end if
+          qw = qw + gate_flow_sub(gate_zu, gate_zd, ggs(gi), b_open, g)
         end if
       end do
       qw = qw + culv_grps_flow_sub(zu, zd, str_i, st, cgs, ncg, g, phi_u)
@@ -1291,6 +1316,22 @@ contains
     end if
   end function lateral_struct_cell_q
 
+  subroutine read_gate_head_reference(structure, name, text, groups)
+    integer, intent(in) :: structure
+    character(len=*), intent(in) :: name, text
+    type(gate_grp_t), intent(inout) :: groups(:)
+    integer :: idx, reference
+    logical :: valid
+    call parse_i32_str(text, reference, valid)
+    if (.not. valid) return
+    if (reference /= 0 .and. reference /= 1) return
+    do idx = 1, size(groups)
+      if (groups(idx)%str_idx /= structure .or. .not. str_ieq(groups(idx)%name, name)) cycle
+      if (groups(idx)%head_reference < 0) groups(idx)%head_reference = reference
+      return
+    end do
+  end subroutine read_gate_head_reference
+
   subroutine load_geom_struct_extras(geom_path, nst, st_riv, st_rch, st_rs, strs, ncg, cgs, ngg, ggs)
     !! Parse optional .gNN physical parameters not stored in HDF5 Attributes:
     !! (1) Inline Weir Ogee crest flags (Is_Ogee, SpillHt, DesHd)
@@ -1305,7 +1346,7 @@ contains
     logical :: ex, ok, ok2
     integer :: iu, ios, nf, cur_st, cur_type, cg_seen, ci, i, is_og_i
     character(len=512) :: line, rhs, next_line
-    character(len=64) :: fields(16)
+    character(len=64) :: fields(24)
     character(len=32) :: cur_riv, cur_rch, cur_rs
     real(real64) :: rs_cur, rs_i, sp_ht, des_hd, sta_val
 
@@ -1364,7 +1405,8 @@ contains
       else if (cur_st > 0 .and. cur_type == 5 .and. index(line, 'IW Gate Name') == 1) then
         read(iu, '(A)', iostat=ios) next_line
         if (ios /= 0) exit
-        call parse_comma_fields(next_line, 16, fields, nf)
+        call parse_comma_fields(next_line, size(fields), fields, nf)
+        if (nf >= 17) call read_gate_head_reference(cur_st, fields(1), fields(17), ggs)
         if (nf < 13) cycle
         call parse_i32_str(fields(11), is_og_i, ok)
         if (.not. ok .or. is_og_i == 0) cycle
@@ -1382,7 +1424,8 @@ contains
       else if (cur_st > 0 .and. cur_type == 6 .and. index(line, 'LW Gate Name') == 1) then
         read(iu, '(A)', iostat=ios) next_line
         if (ios /= 0) exit
-        call parse_comma_fields(next_line, 16, fields, nf)
+        call parse_comma_fields(next_line, size(fields), fields, nf)
+        if (nf >= 17) call read_gate_head_reference(cur_st, fields(1), fields(17), ggs)
         if (nf < 14) cycle
         do i = 1, ngg
           if (ggs(i)%str_idx /= cur_st .or. .not. str_ieq(ggs(i)%name, fields(1))) cycle
@@ -2383,7 +2426,7 @@ contains
     real(real64), allocatable :: prof_sta(:), prof_elev(:)
     integer(c_int32_t) :: n_prof_tot, pt_nc_tmp, pt_nv_tmp, ngg, ncg, rc_aux
     integer, parameter :: MAX_GG = 128, MAX_CG = 256, MAX_PROF_PTS = 16384, MAX_PT_ROWS = 256, MAX_PT_VALS = 16384
-    integer(c_int32_t) :: gg_str_id(MAX_GG), gg_openings(MAX_GG), gg_method(MAX_GG)
+    integer(c_int32_t) :: gg_str_id(MAX_GG), gg_openings(MAX_GG), gg_method(MAX_GG), gg_ref(MAX_GG)
     character(len=32) :: gg_names(MAX_GG)
     real(c_float) :: gg_w(MAX_GG), gg_h(MAX_GG), gg_inv(MAX_GG), gg_scd(MAX_GG), gg_rcd(MAX_GG)
     real(c_float) :: gg_ocd(MAX_GG), gg_wcd(MAX_GG), gg_oe(MAX_GG), gg_he(MAX_GG)
@@ -2865,7 +2908,7 @@ contains
       end do
       deallocate(pt_ibuf_idx, pt_ibuf_cnt, pt_fbuf_q, pt_fbuf_hw)
       rc_aux = un_h5_read_gate_groups(fid, MAX_GG, ngg, gg_str_id, gg_names, gg_openings, &
-           gg_method, gg_w, gg_h, gg_inv, gg_scd, gg_rcd, gg_ocd, gg_wcd, gg_oe, gg_he)
+           gg_method, gg_w, gg_h, gg_inv, gg_scd, gg_rcd, gg_ocd, gg_wcd, gg_oe, gg_he, gg_ref)
       if (rc_aux == 0 .and. ngg > 0) then
         allocate(ggs(ngg))
         do i = 1, ngg
@@ -2873,6 +2916,7 @@ contains
           ggs(i)%name      = gg_names(i)
           ggs(i)%openings  = gg_openings(i)
           ggs(i)%method    = gg_method(i)
+          ggs(i)%head_reference = gg_ref(i)
           ggs(i)%width     = dble(gg_w(i))
           ggs(i)%height    = dble(gg_h(i))
           ggs(i)%invert    = dble(gg_inv(i))
@@ -3399,13 +3443,20 @@ contains
               end if
             end if
             bw_zu_lo = max(xs(i)%z_min + 0.05d0, z_curr(i+1))
+            ! Specific energy is not monotone down to the dry bed.
+            ! Bracket the subcritical approach upstream of a gated dam.
+            if (strs(bw_str_i)%kind == 1 .and. ngg > 0) then
+              if (any(ggs(1:ngg)%str_idx == bw_str_i .and. ggs(1:ngg)%method <= 1)) then
+                bw_zu_lo = max(bw_zu_lo,critical_stage(xs(i),xsec_val,q_curr(i+1),g))
+              end if
+            end if
             bw_qs = inline_struct_q(strs(bw_str_i), bw_zu_lo, z_curr(i+1), xs(i), xs(i+1), xsec_val, &
-                                    prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u)
+                                    prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u, q_curr(i+1))
             if (bw_qs < q_curr(i+1)) then
               bw_zu_hi = bw_zu_lo + 10.0d0
               do bw_it = 1, 10
                 bw_qs = inline_struct_q(strs(bw_str_i), bw_zu_hi, z_curr(i+1), xs(i), xs(i+1), xsec_val, &
-                                        prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u)
+                                        prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u, q_curr(i+1))
                 if (bw_qs >= q_curr(i+1)) exit
                 bw_zu_lo = bw_zu_hi
                 bw_zu_hi = bw_zu_hi + max(10.0d0, 2.0d0 * (bw_zu_hi - z_curr(i+1)))
@@ -3413,7 +3464,7 @@ contains
               do bw_it = 1, 32
                 bw_zu_mid = 0.5d0 * (bw_zu_lo + bw_zu_hi)
                 bw_qs = inline_struct_q(strs(bw_str_i), bw_zu_mid, z_curr(i+1), xs(i), xs(i+1), xsec_val, &
-                                        prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u)
+                                        prof_sta, prof_elev, ggs, ngg, cgs, ncg, bw_str_i, bcs, 0.0d0, g, phi_u, q_curr(i+1))
                 if (bw_qs < q_curr(i+1)) then
                   bw_zu_lo = bw_zu_mid
                 else
@@ -4384,7 +4435,7 @@ contains
       if (is_inline_str) then
         r1 = qv(ii+1) - qv(ii)
         q_w = inline_struct_q(strs(str_i), zv(ii), zv(ii+1), xs(ii), xs(ii+1), xval, &
-                              prof_sta, prof_elev, ggs, ngg, cgs, ncg, str_i, bcs, t_curr, g, phi_u)
+                              prof_sta, prof_elev, ggs, ngg, cgs, ncg, str_i, bcs, t_curr, g, phi_u, qv(ii))
         if (strs(str_i)%kind == 1) then
           r2 = qv(ii) - q_w - 1.0d-2 * (zv(ii) - zv(ii+1))
         else

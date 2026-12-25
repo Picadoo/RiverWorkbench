@@ -1970,7 +1970,7 @@ int32_t un_h5_read_gate_groups(int32_t fid, int32_t max_gg, int32_t *out_ngg,
                                  int32_t *str_id, char *names, int32_t *openings, int32_t *method,
                                  float *width, float *height, float *invert,
                                  float *sluice_cd, float *radial_cd, float *orif_cd, float *weir_cd,
-                                 float *open_exp, float *head_exp) {
+                                 float *open_exp, float *head_exp, int32_t *head_reference) {
     *out_ngg = 0;
     if (fid < 0 || max_gg <= 0) return -1;
     if (!path_exists(fid, "Geometry/Structures/Gate Groups/Attributes")) return 0;
@@ -2000,6 +2000,7 @@ int32_t un_h5_read_gate_groups(int32_t fid, int32_t max_gg, int32_t *out_ngg,
             comp_fld_t f_wc  = get_comp_fld(tid, "Weir Coef");
             comp_fld_t f_oe  = get_comp_fld(tid, "Open Exponent");
             comp_fld_t f_he  = get_comp_fld(tid, "Head Exponent");
+            comp_fld_t f_hr  = get_comp_fld(tid, "Head Reference");
             for (int32_t i = 0; i < nrows; ++i) {
                 const uint8_t *row = raw + (size_t)i * rsz;
                 str_id[i]   = (int32_t)llround(read_comp_num(row, f_sid, 0.0)) + 1;
@@ -2015,6 +2016,10 @@ int32_t un_h5_read_gate_groups(int32_t fid, int32_t max_gg, int32_t *out_ngg,
                 weir_cd[i]  = (float)read_comp_num(row, f_wc,  3.10);
                 open_exp[i] = (float)read_comp_num(row, f_oe,  1.0);
                 head_exp[i] = (float)read_comp_num(row, f_he,  0.5);
+                if (head_reference) {
+                    const double ref = read_comp_num(row, f_hr, -1.0);
+                    head_reference[i] = (ref == 0.0 || ref == 1.0) ? (int32_t)ref : -1;
+                }
             }
             *out_ngg = nrows;
         }

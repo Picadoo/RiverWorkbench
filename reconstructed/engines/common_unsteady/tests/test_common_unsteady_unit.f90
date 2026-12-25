@@ -27,6 +27,7 @@ program test_common_unsteady_unit
                             inertia_factor, momentum_flux, sa_geom_t, sa_vol_area, &
                             weir_submergence, ogee_weir_factor, weir_flow_sub, &
                             gate_flow_sub, culvert_flow_sub, lateral_struct_cell_q, &
+                            read_gate_head_reference, &
                             interp_pt_curve, proptab_flow_sub, inline_struct_q, compute_xs_props_from_se, &
                             eval_modpuls_z, solve_navdam_opening, overflow_motion_t, overflow_limit, &
                             advance_overflow, &
@@ -54,6 +55,7 @@ program test_common_unsteady_unit
   call test_2d_face_props(n_pass, n_fail)
   call test_2d_internal_face_zf(n_pass, n_fail)
   call test_diffusion_faces(n_pass, n_fail)
+  call test_structure_heads(n_pass, n_fail)
   call test_rating_intersections(n_pass, n_fail)
   call test_1d_normal_depth(n_pass, n_fail)
   call test_momentum(n_pass, n_fail)
@@ -80,6 +82,65 @@ program test_common_unsteady_unit
   end if
 
 contains
+
+  subroutine test_structure_heads(n_pass, n_fail)
+    integer(c_int32_t), intent(inout) :: n_pass, n_fail
+    type(struct_conn_t) :: inline, bridge
+    type(culv_grp_t) :: culverts(1)
+    type(gate_grp_t) :: gates(2)
+    type(xs_geom_t) :: xs
+    type(hydro_bc_t), save :: bounds(MAX_BC)
+    real(real64) :: q, ht(23,2), empty(1), expected
+    real(real64), parameter :: g=9.81d0, tol=1.d-8
+    bridge%pt_nc=2
+    bridge%pt_idx=[0,3]
+    bridge%pt_cnt=[3,2]
+    bridge%pt_hw=[0.d0,2.d0,3.d0,1.d0,2.d0]
+    bridge%pt_q=[0.d0,2.d0,6.d0,0.d0,2.d0]
+    bridge%has_pt=.true.
+    call assert_close('Low tailwater and small head difference',proptab_flow_sub(.750001d0,.75d0,bridge), &
+        2.d-6, tol,n_pass,n_fail)
+    call assert_close('Reversed low tailwater limit',proptab_flow_sub(.75d0,.750001d0,bridge), &
+        -2.d-6, tol,n_pass,n_fail)
+    call assert_close('Free capacity at a dry outlet',proptab_flow_sub(1.5d0,0.d0,bridge),1.5d0,tol,n_pass,n_fail)
+    gates%str_idx=1
+    gates(1)%name='First'
+    gates(2)%name='Second'
+    gates%width=5.d0
+    gates%invert=20.d0
+    gates%height=10.d0
+    gates%method=0
+    gates%openings=1
+    gates%sluice_cd=.6d0
+    gates%radial_cd=.6d0
+    gates%orif_cd=.8d0
+    call read_gate_head_reference(1,'Second','1',gates)
+    call read_gate_head_reference(1,'First','0',gates)
+    call read_gate_head_reference(1,'First','1',gates)
+    call assert_close('Head above sill',gate_flow_sub(30.d0,20.d0,gates(1),4.d0,g),12.d0*sqrt(196.2d0),tol,n_pass,n_fail)
+    call assert_close('Head above centre',gate_flow_sub(30.d0,20.d0,gates(2),4.d0,g),12.d0*sqrt(156.96d0),tol,n_pass,n_fail)
+    expected=10.d0*sqrt(2.d0*g*2.65d0)*(.6d0*sqrt(3.d0)+.8d0)
+    call assert_close('Submergence transition',gate_flow_sub(30.d0,27.35d0,gates(1),4.d0,g),expected,tol,n_pass,n_fail)
+    call assert_close('Reverse submergence transition',gate_flow_sub(27.35d0,30.d0,gates(1),4.d0,g),-expected,tol,n_pass,n_fail)
+    inline%kind=1
+    inline%weir_elev=100.d0
+    inline%weir_len=0.d0
+    gates(1)%use_ctrl_open=.true.
+    gates(1)%ctrl_open=4.d0
+    ht=0.d0
+    empty=0.d0
+    ht(1,:)=[15.d0,40.d0]
+    ht(3,:)=20.d0
+    ht(21,:)=1.125d0
+    xs%n_pts=2
+    xs%i_start=1
+    xs%z_min=15.d0
+    q=inline_struct_q(inline,30.d0,20.d0,xs,xs,ht,empty,empty,gates,1,culverts,0,1,bounds,0.d0,g,1.d0,40.d0)
+    expected=12.d0*sqrt(196.2d0+4.5d0)
+    call assert_close('Approach velocity head',q,expected,tol,n_pass,n_fail)
+    q=inline_struct_q(inline,20.d0,30.d0,xs,xs,ht,empty,empty,gates,1,culverts,0,1,bounds,0.d0,g,1.d0,-40.d0)
+    call assert_close('Reverse approach velocity head',q,-expected,tol,n_pass,n_fail)
+  end subroutine test_structure_heads
 
   subroutine test_rating_intersections(n_pass, n_fail)
     integer(c_int32_t), intent(inout) :: n_pass, n_fail

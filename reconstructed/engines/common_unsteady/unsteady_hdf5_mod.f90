@@ -381,7 +381,7 @@ module unsteady_hdf5_mod
     end function un_h5_gate_locations
 
     integer(c_int32_t) function un_h5_read_gate_groups(fid, max_gg, out_ngg, str_id, names, openings, &
-         method, width, height, invert, sluice_cd, radial_cd, orif_cd, weir_cd, open_exp, head_exp) &
+         method, width, height, invert, sluice_cd, radial_cd, orif_cd, weir_cd, open_exp, head_exp, head_reference) &
          bind(C, name='un_h5_read_gate_groups')
       import :: c_char, c_int32_t, c_float
       integer(c_int32_t), value :: fid, max_gg
@@ -389,6 +389,7 @@ module unsteady_hdf5_mod
       character(kind=c_char), intent(out) :: names(*)
       real(c_float), intent(out) :: width(*), height(*), invert(*), sluice_cd(*), radial_cd(*), &
            orif_cd(*), weir_cd(*), open_exp(*), head_exp(*)
+      integer(c_int32_t), intent(out), optional :: head_reference(*)
     end function un_h5_read_gate_groups
 
     integer(c_int32_t) function un_h5_read_culvert_groups(fid, max_cg, out_ncg, str_id, shape, nbar, &
