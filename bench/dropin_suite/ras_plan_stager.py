@@ -351,15 +351,24 @@ def _culvert_lines(groups: list[dict]) -> list[str]:
 def _crossing(lines: list[str], index: int, kind: int, river: str, reach: str, rs: str) -> tuple[int, dict]:
     """Read both faces of the road, the low chords, piers and barrel groups."""
     end, st = _parse_structure(lines, index, kind, river, reach, rs)
-    st.update(type="Bridge" if kind == 3 else "Culvert", piers=[], coef=[], limits={})
+    st.update(type="Bridge" if kind == 3 else "Culvert", piers=[], coef=[], limits={},
+              momentum_friction=True, momentum_weight=False, pressure_eg=True, critical_us=True)
     i = index + 1
     while i < end:
         line = lines[i]
+        if line.startswith("Bridge Culvert-"):
+            # The first dash is a delimiter. Negative one also means true.
+            switches = line.removeprefix("Bridge Culvert-").split(",")
+            for key, raw in zip(("momentum_friction", "momentum_weight", "pressure_eg", "critical_us"), switches):
+                if raw.strip():
+                    st[key] = bool(_inum(raw))
         if line.startswith("Deck Dist Width WeirC"):
             fields = [v.strip() for v in lines[i + 1].split(",")]
             st.update(distance=float(fields[0]), ww=float(fields[1]), wc=float(fields[2]),
                       skew=_fnum(fields[3]), submergence=_fnum(fields[8], 0.95), ogee=bool(_inum(fields[9])))
             i += 2
+            st["spill_height"] = _fnum(fields[12], math.nan) if len(fields) > 12 else math.nan
+            st["design_head"] = _fnum(fields[13], math.nan) if len(fields) > 13 else math.nan
             for side, count in zip(("US", "DS"), map(int, fields[4:6])):
                 x, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
                 z, i = _steady_read_f8_fixed(lines, i, count, float("nan"))
@@ -498,17 +507,22 @@ def _crossing_lines(st: dict, us: dict, ds: dict) -> tuple[list[str], int, int]:
         x, y = zip(*deck)
         clipped = [(a, float(np.interp(a, x, y))), *((s,h) for s,h in deck if a < s < b), (b, float(np.interp(b, x, y)))]
         section(xs, [point for point, _ in groupby(clipped)])
-    lines.append(record(bool(st["skew"]), st["wc"], st["submergence"], st["ogee"], None, None, False, False, True, False))
+    lines.append(record(bool(st["skew"]), st["wc"], st["submergence"], st["ogee"], None, st["design_head"], False, False, True, False))
     if bridge:
         bc = st["coef"] + [""] * 12
         if _inum(bc[4]):
             raise ValueError(f"桥梁 {st['rs']} 使用 WSPRO，请提供配套的几何工作文件")
         low = max(z for _,z in st["US_lid"])
+        # The UNET record orders Yarnell before momentum, unlike BR Coef.
+        # The bridge method and the pressure criterion are separate fields.
         lines.extend([
-            record(True, 0, low, _fnum(bc[7],0.8), float(bc[6]) if bc[6] else None, not bool(bc[6]), 0.01, 0.001, 20),
-            record(bool(_inum(bc[0])), bool(_inum(bc[1])), False, bool(_inum(bc[2])), True, _inum(bc[10],1)),
-            record(st["distance"], st["ww"], us["C"] - st["distance"] - st["ww"], True, True, True),
-            record(_fnum(bc[9],1.25), _fnum(bc[3],1.05), False, False),
+            record(True, _inum(bc[10]), low, _fnum(bc[7],0.8), float(bc[6]) if bc[6] else None,
+                   not bool(bc[6]), 0.01, 0.001, 20),
+            record(bool(_inum(bc[0])), bool(_inum(bc[2])), False, bool(_inum(bc[8])),
+                   bool(_inum(bc[1])), int(st["pressure_eg"])),
+            record(st["distance"], st["ww"], us["C"] - st["distance"] - st["ww"],
+                   st["momentum_friction"], st["momentum_weight"], st["critical_us"]),
+            record(_fnum(bc[3], math.nan), _fnum(bc[9], math.nan), False, False),
         ])
         for side, xs in (("US", us), ("DS", ds)):
             raw, blocked, piers, lid = _bridge_opening(xs, st, side)
@@ -652,6 +666,11 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
             "HTAB HW Max": limits.get("HWMax", 0), "HTAB TW Max": limits.get("TWMax", 0),
             "HTAB Max Flow": limits.get("MaxFlow", 0), "Upstream Distance": st["distance"],
             "Weir Max Submergence": st["submergence"],
+            "Weir Design EG Head": st["design_head"], "Weir Design Spillway HT": st["spill_height"],
+            "Use Friction in Momentum": int(st.get("momentum_friction", False)),
+            "Use Weight in Momentum": int(st.get("momentum_weight", False)),
+            "Use EG for Pressure Criteria": int(st.get("pressure_eg", False)),
+            "Use Critical US": int(st.get("critical_us", False)),
         })
         for side in ("US", "DS"):
             for title, suffix in (("Weir", ""), ("Lid", "_lid")):
@@ -662,11 +681,11 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
         if st["type"] == "Bridge":
             bc = st["coef"] + [""] * 12
             coefficients.append({
-                "Structure ID": sid, "Low Standard Step": int(bool(_inum(bc[0]))),
-                "Use Momentum": int(bool(_inum(bc[1]))), "Momentum Cd": _fnum(bc[9], 1.25),
-                "Use Yarnell": int(bool(_inum(bc[2]))), "Yarnell K": _fnum(bc[3], 1.05),
+                "Structure ID": sid, "Method": _inum(bc[10]), "Low Standard Step": int(bool(_inum(bc[0]))),
+                "Use Momentum": int(bool(_inum(bc[1]))), "Momentum Cd": _fnum(bc[9], math.nan),
+                "Use Yarnell": int(bool(_inum(bc[2]))), "Yarnell K": _fnum(bc[3], math.nan),
                 "Use High Standard Step": int(bool(_inum(bc[8]))),
-                "Submerged Inlet Cd": _fnum(bc[6], 0.5), "Submerged Inlet-Outlet Cd": _fnum(bc[7], 0.8),
+                "Submerged Inlet Cd": _fnum(bc[6], math.nan), "Submerged Inlet-Outlet Cd": _fnum(bc[7], math.nan),
             })
             for pier in st["piers"]:
                 row = {"Structure ID": sid}
@@ -703,6 +722,9 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
         ("HTAB FF Points", "i32", 4), ("HTAB RC Count", "i32", 4), ("HTAB RC Points", "i32", 4),
         ("HTAB HW Max", "f32", 4), ("HTAB TW Max", "f32", 4), ("HTAB Max Flow", "f32", 4),
         ("Upstream Distance", "f32", 4), ("Weir Max Submergence", "f32", 4),
+        ("Weir Design EG Head", "f32", 4), ("Weir Design Spillway HT", "f32", 4),
+        ("Use Friction in Momentum", "i32", 4), ("Use Weight in Momentum", "i32", 4),
+        ("Use EG for Pressure Criteria", "i32", 4), ("Use Critical US", "i32", 4),
         ("SNN ID", "i32", 4), ("Connection", "str", 16), ("Last Edited", "str", 24),
         ("Mode", "str", 32), ("Culvert Groups", "i32", 4), ("Use Velocity into 2D", "i32", 4),
         ("Type", "str", 16), ("River", "str", 16), ("Reach", "str", 16), ("RS", "str", 16), ("Groupname", "str", 64),
@@ -719,7 +741,7 @@ def _write_structures(fid: int, structures: list[dict]) -> None:
         h5.H5Dclose(_write_f32_ds(fid, base + "/Profile Data", profile))
     if coefficients:
         _write_compound_ds(fid, base + "/Bridge Coefficient Attributes", [
-            ("Structure ID", "i32", 4), ("Low Standard Step", "i32", 4), ("Use Momentum", "i32", 4),
+            ("Structure ID", "i32", 4), ("Method", "i32", 4), ("Low Standard Step", "i32", 4), ("Use Momentum", "i32", 4),
             ("Momentum Cd", "f32", 4), ("Use Yarnell", "i32", 4), ("Yarnell K", "f32", 4),
             ("Use High Standard Step", "i32", 4), ("Submerged Inlet Cd", "f32", 4),
             ("Submerged Inlet-Outlet Cd", "f32", 4),

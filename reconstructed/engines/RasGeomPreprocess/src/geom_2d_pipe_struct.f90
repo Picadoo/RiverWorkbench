@@ -4,6 +4,14 @@ module geom_2d_pipe_struct_mod
   use geom_preprocess_htab_subgrid_engine
   implicit none
   private
+  type :: bridge_reach
+    logical :: standard_pressure=.false.
+    real(8) :: us=0.d0, ds=0.d0, contraction=0.d0, expansion=0.d0
+    real(8) :: lb(2)=0.d0,rb(2)=0.d0
+    integer :: count(2)=0
+    real(8) :: left(16,2)=0.d0,right(16,2)=0.d0,trigger(16,2)=0.d0
+    logical :: permanent(16,2)=.false.
+  end type
   public :: run_2d_subgrid_preprocess, run_pipe_preprocess, run_missing_structure_htabs
   public :: pt_in_poly, pt_in_or_on_poly, decimate_curve_2col, eval_pipe_section
   public :: approach_head, box_flow, eval_struct_q, calc_pier_blockage, integrate_br_opening, eval_xs_geom, eval_weir_seg
@@ -215,14 +223,14 @@ module geom_2d_pipe_struct_mod
     function gp_h5_read_struct_full(fid, max_st, n_out, snn_id, st_type16, grp64, &
         river16, reach16, rs8, us_dist, weir_width, weir_max_subm, weir_min_el, weir_coef, &
         culv_grps, gate_grps, htab_ff_pts, htab_rc_cnt, htab_rc_pts, &
-        htab_hw_max, htab_tw_max, htab_max_flow, br_contr, br_expan, use_override_htab, &
+        htab_hw_max, htab_tw_max, htab_max_flow, br_contr, br_expan, use_override_htab, pressure_eg, &
         us_lb, us_rb, ds_lb, ds_rb, us_ineff_ls, us_ineff_le, us_ineff_rs, us_ineff_re, &
         ds_ineff_ls, ds_ineff_le, ds_ineff_rs, ds_ineff_re) bind(C, name='gp_h5_read_struct_full')
       import :: c_int64_t, c_int32_t, c_char, c_float
       integer(c_int64_t), value :: fid
       integer(c_int32_t), value :: max_st
       integer(c_int32_t), intent(out) :: n_out, snn_id(*), culv_grps(*), gate_grps(*), &
-        htab_ff_pts(*), htab_rc_cnt(*), htab_rc_pts(*), use_override_htab(*)
+        htab_ff_pts(*), htab_rc_cnt(*), htab_rc_pts(*), use_override_htab(*), pressure_eg(*)
       character(kind=c_char), intent(out) :: st_type16(*), grp64(*), river16(*), reach16(*), rs8(*)
       real(c_float), intent(out) :: us_dist(*), weir_width(*), weir_max_subm(*), weir_min_el(*), &
         weir_coef(*), htab_hw_max(*), htab_tw_max(*), htab_max_flow(*), br_contr(*), br_expan(*), &
@@ -1860,19 +1868,23 @@ contains
   ! 3. Remaining structure HTAB rating curves (Bridges / Culverts / Gates / Weirs)
   ! =========================================================================
   subroutine run_missing_structure_htabs(fid, is_si, max_xs, n_xs, xs_riv, xs_rch, xs_rs, &
-      xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, n_rcf_done, rcf_done_nodes)
+      xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, xs_n_count, n_rcf_done, rcf_done_nodes, &
+      xs_ct, xs_ex, xs_lc, xs_nin, xs_l, xs_r, xs_trigger, xs_perm, xs_lb, xs_rb)
+    real(8), intent(in) :: xs_lb(*),xs_rb(*),xs_ct(*),xs_ex(*),xs_lc(*),xs_l(16,*),xs_r(16,*),xs_trigger(16,*)
+    integer,intent(in) :: xs_nin(*),xs_perm(16,*)
     integer(c_int64_t), intent(in) :: fid
     integer, intent(in) :: is_si, max_xs, n_xs, n_rcf_done
     character(len=*), intent(in) :: xs_riv(max_xs), xs_rch(max_xs), xs_rs(max_xs)
     integer, intent(in) :: xs_npts(max_xs)
     real(8), intent(in) :: xs_sta(600, max_xs), xs_elv(600, max_xs)
     real(8), intent(in) :: xs_n_sta(32, max_xs), xs_n_val(32, max_xs)
+    integer, intent(in) :: xs_n_count(*)
     integer, intent(in) :: rcf_done_nodes(*)
 
     integer(c_int32_t), parameter :: MAX_ST = 512, MAX_SUB = 1024
     integer(c_int32_t) :: n_st, n_ti, n_bc, n_pr, n_cu, n_gt, rc, i, k, n_prof, d1, n_pdat, n_sub_tot
     integer(c_int32_t) :: snn_id(MAX_ST), culv_grps(MAX_ST), gate_grps(MAX_ST), &
-      ff_pts(MAX_ST), rc_cnt(MAX_ST), rc_pts(MAX_ST), use_ovr(MAX_ST)
+      ff_pts(MAX_ST), rc_cnt(MAX_ST), rc_pts(MAX_ST), use_ovr(MAX_ST), pressure_eg(MAX_ST)
     character(len=16) :: st_type(MAX_ST), st_riv(MAX_ST), st_rch(MAX_ST)
     character(len=64) :: st_grp(MAX_ST)
     character(len=8)  :: st_rs(MAX_ST)
@@ -1909,7 +1921,7 @@ contains
 
     rc = gp_h5_read_struct_full(fid, MAX_ST, n_st, snn_id, st_type, st_grp, st_riv, st_rch, st_rs, &
       us_dist, w_wid, w_subm, w_minel, w_coef, culv_grps, gate_grps, ff_pts, rc_cnt, rc_pts, &
-      hw_max, tw_max, q_max, br_c, br_e, use_ovr, us_lb, us_rb, ds_lb, ds_rb, &
+      hw_max, tw_max, q_max, br_c, br_e, use_ovr, pressure_eg, us_lb, us_rb, ds_lb, ds_rb, &
       u_ils, u_ile, u_irs, u_ire, d_ils, d_ile, d_irs, d_ire)
     if (rc /= 0 .or. n_st <= 0) return
 
@@ -1974,15 +1986,16 @@ contains
       call compute_and_write_one_struct_htab(fid, is_si, i, ib_num, snn_id(i), st_type(i), trim(tbl_path), &
         n_prof, prof_data, n_pdat, pier_data, &
         n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
-        n_bc, bc_sid, bc_sicd, bc_siocd, &
-        n_pr, pr_sid, pr_idx, pr_cnt, &
+        n_bc, bc_sid, bc_lss, bc_umom, bc_uyarn, bc_hss, bc_sicd, bc_siocd, &
+        n_pr, pr_sid, pr_uss, pr_idx, pr_cnt, &
         n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, cu_cht, cu_scl, cu_mb, &
         n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
-        us_dist(i), w_wid(i), w_subm(i), w_minel(i), w_coef(i), br_c(i), br_e(i), &
+        us_dist(i), w_wid(i), w_subm(i), w_minel(i), w_coef(i), br_c(i), br_e(i), pressure_eg(i), &
         ff_pts(i), rc_cnt(i), rc_pts(i), hw_max(i), tw_max(i), q_max(i), &
         us_lb(i), us_rb(i), ds_lb(i), ds_rb(i), &
-        max_xs, n_xs, xs_riv, xs_rch, xs_rs, xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, &
-        st_riv(i), st_rch(i), st_rs(i))
+        max_xs, n_xs, xs_riv, xs_rch, xs_rs, xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, xs_n_count, &
+        st_riv(i), st_rch(i), st_rs(i), &
+        xs_ct, xs_ex, xs_lc, xs_nin, xs_l, xs_r, xs_trigger, xs_perm, xs_lb, xs_rb)
       n_added = n_added + 1
     end do
 
@@ -2001,15 +2014,21 @@ contains
   subroutine compute_and_write_one_struct_htab(fid, is_si, st_idx, ib_num, snn_id, st_type, tbl_path, &
       n_prof, prof_data, n_pdat, pier_data, &
       n_ti, uxi, uxc, ubi, ubc, uwi, uwc, uli, ulc, dxi, dxc, umi, umc, &
-      n_bc, bc_sid, bc_sicd, bc_siocd, &
-      n_pr, pr_sid, pr_idx, pr_cnt, &
+      n_bc, bc_sid, bc_lss, bc_umom, bc_uyarn, bc_hss, bc_sicd, bc_siocd, &
+      n_pr, pr_sid, pr_uss, pr_idx, pr_cnt, &
       n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, cu_cht, cu_scl, cu_mb, &
       n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, &
-      us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, &
+      us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, pressure_eg, &
       n_ff_in, n_rc_in, n_rc_pts_in, hw_max_in, tw_max_in, q_max_in, &
       us_lb, us_rb, ds_lb, ds_rb, &
-      max_xs, n_xs, xs_riv, xs_rch, xs_rs, xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, &
-      st_riv, st_rch, st_rs)
+      max_xs, n_xs, xs_riv, xs_rch, xs_rs, xs_npts, xs_sta, xs_elv, xs_n_sta, xs_n_val, xs_n_count, &
+      st_riv, st_rch, st_rs, &
+      xs_ct, xs_ex, xs_lc, xs_nin, xs_l, xs_r, xs_trigger, xs_perm, xs_lb, xs_rb)
+    real(8), intent(in) :: xs_lb(*),xs_rb(*),xs_ct(*),xs_ex(*),xs_lc(*),xs_l(16,*),xs_r(16,*),xs_trigger(16,*)
+    integer,intent(in) :: xs_nin(*),xs_perm(16,*)
+    integer(c_int32_t),intent(in) :: pressure_eg
+    type(bridge_reach) :: reach
+    integer :: side,ix
     integer(c_int64_t), intent(in) :: fid
     integer, intent(in) :: is_si, st_idx, ib_num, snn_id, n_prof, n_pdat, n_ti, n_bc, n_pr, n_cu, n_gt
     character(len=*), intent(in) :: st_type, tbl_path, st_riv, st_rch, st_rs
@@ -2017,7 +2036,8 @@ contains
     integer(c_int32_t), intent(in) :: uxi(*), uxc(*), ubi(*), ubc(*), uwi(*), uwc(*), uli(*), ulc(*), &
       dxi(*), dxc(*), umi(*), umc(*), &
       bc_sid(*), pr_sid(*), pr_idx(*), pr_cnt(*), cu_sid(*), cu_shp(*), cu_bar(*), cu_cht(*), cu_scl(*), gt_sid(*), gt_open(*)
-    real(c_float), intent(in) :: bc_sicd(*), bc_siocd(*), &
+    integer(c_int32_t), intent(in) :: bc_lss(*),bc_umom(*),bc_uyarn(*),bc_hss(*)
+    real(c_float), intent(in) :: pr_uss(*), bc_sicd(*), bc_siocd(*), &
       cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), cu_mb(*), cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
       gt_wid(*), gt_ht(*), gt_inv(*), gt_oc(*), &
       us_dist, w_wid, w_subm, w_minel, w_coef, br_c, br_e, hw_max_in, tw_max_in, q_max_in, &
@@ -2026,6 +2046,7 @@ contains
     integer, intent(in) :: max_xs, n_xs, xs_npts(*)
     character(len=*), intent(in) :: xs_riv(*), xs_rch(*), xs_rs(*)
     real(8), intent(in) :: xs_sta(600,*), xs_elv(600,*), xs_n_sta(32,*), xs_n_val(32,*)
+    integer, intent(in) :: xs_n_count(*)
 
     integer :: n_ff, n_rc, n_rc_pts, n_curves, max_sub_pts, n_tot, i, j, k, sid0
     real(8) :: g, knn, u_sc, z_min, z_max_hw, z_max_tw, qmax_use, hw_lo, hw_hi, hw_mid, q_calc, q_tgt, tw_val
@@ -2036,7 +2057,9 @@ contains
     integer(c_int32_t), allocatable :: info(:,:)
     real(c_float), allocatable :: vals(:,:), tmp_vals(:,:)
     integer :: box_id
-    real(8) :: energy_hw, q_bank
+    logical :: compatible_barrels
+    real(8) :: foundation(n_pr), soffit(n_pr), station
+    real(8) :: q_limit, q_bank, energy_hw
     integer :: rc, xs_u, xs_d, p
     logical :: has_ti_us, has_ti_ds, has_ti_uw, has_ti_ub, has_ti_ul
 
@@ -2055,6 +2078,7 @@ contains
       if (ulc(st_idx) >= 2 .and. uli(st_idx) >= 0 .and. uli(st_idx) + ulc(st_idx) <= n_prof) has_ti_ul = .true.
     end if
 
+    reach=bridge_reach()
     ! Gather US/DS XS and structure opening profile
     np_us = 0; np_ds = 0; n_op_pts = 0; n_w_pts = 0
     if (has_ti_us) then
@@ -2066,13 +2090,31 @@ contains
       call fill_prof_mann(np_us, us_s, umc(st_idx), umi(st_idx), n_prof, prof_data, us_n)
     else
       call find_bracket_xs(max_xs, n_xs, xs_riv, xs_rch, xs_rs, st_riv, st_rch, st_rs, xs_u, xs_d)
+      if (xs_u>0 .and. xs_d>0) then
+        reach%us=max(0.d0,dble(us_dist))
+        reach%ds=max(0.d0,xs_lc(xs_u)*u_sc-reach%us-dble(w_wid))
+        reach%contraction=max(0.d0,xs_ct(xs_u))
+        reach%expansion=max(0.d0,xs_ex(xs_u))
+        do side=1,2
+          ix=merge(xs_u,xs_d,side==1)
+          reach%lb(side)=xs_lb(ix)*u_sc;reach%rb(side)=xs_rb(ix)*u_sc
+          reach%count(side)=min(16,xs_nin(ix))
+          do j=1,reach%count(side)
+            reach%left(j,side)=xs_l(j,ix)*u_sc
+            reach%right(j,side)=xs_r(j,ix)*u_sc
+            reach%trigger(j,side)=xs_trigger(j,ix)*u_sc
+            reach%permanent(j,side)=xs_perm(j,ix)/=0
+          end do
+        end do
+      end if
       if (xs_u > 0) then
         np_us = min(512, xs_npts(xs_u))
         us_s(1:np_us) = xs_sta(1:np_us, xs_u) * u_sc
         us_z(1:np_us) = xs_elv(1:np_us, xs_u) * u_sc
         do i = 1, np_us
-          us_n(i) = max(0.005d0, xs_n_val(1, xs_u))
-          do j = 2, 32
+          us_n(i) = 0.04d0
+          if (xs_n_count(xs_u) > 0) us_n(i) = max(0.005d0, xs_n_val(1, xs_u))
+          do j = 2, min(32, xs_n_count(xs_u))
             if (xs_n_val(j, xs_u) > 0.0d0 .and. us_s(i) >= xs_n_sta(j, xs_u) * u_sc - 1.0d-6) then
               us_n(i) = xs_n_val(j, xs_u)
             end if
@@ -2084,8 +2126,9 @@ contains
         ds_s(1:np_ds) = xs_sta(1:np_ds, xs_d) * u_sc
         ds_z(1:np_ds) = xs_elv(1:np_ds, xs_d) * u_sc
         do i = 1, np_ds
-          ds_n(i) = max(0.005d0, xs_n_val(1, xs_d))
-          do j = 2, 32
+          ds_n(i) = 0.04d0
+          if (xs_n_count(xs_d) > 0) ds_n(i) = max(0.005d0, xs_n_val(1, xs_d))
+          do j = 2, min(32, xs_n_count(xs_d))
             if (xs_n_val(j, xs_d) > 0.0d0 .and. ds_s(i) >= xs_n_sta(j, xs_d) * u_sc - 1.0d-6) then
               ds_n(i) = xs_n_val(j, xs_d)
             end if
@@ -2192,17 +2235,35 @@ contains
     cd_pres = 0.8d0; ke_br = dble(br_c) + dble(br_e)
     do j = 1, n_bc
       if (bc_sid(j) == sid0) then
+        ! A single transition at the low chord applies to a level opening,
+        ! the standard-step method, and an automatic inlet coefficient.
+        ! User-specified inlet control and composite methods are separate.
+        reach%standard_pressure = pressure_eg==0 .and. bc_lss(j)/=0 .and. bc_umom(j)==0 .and. bc_uyarn(j)==0 .and. &
+            bc_hss(j)==0 .and. .not.ieee_is_finite(bc_sicd(j)) .and. n_op_pts>=2 .and. &
+            np_us>=2 .and. np_ds>=2 .and. z_low_cord<1.d20 .and. all(reach%rb>reach%lb)
+        if (reach%standard_pressure) then
+          do i=1,n_op_pts
+            if (op_z_top(i)<=op_z_bot(i)) cycle
+            if (abs(op_z_top(i)-z_low_cord)>1.d-6) reach%standard_pressure=.false.
+          end do
+        end if
         if (ieee_is_finite(bc_siocd(j)) .and. bc_siocd(j) > 0) cd_pres = dble(bc_siocd(j))
         if (ieee_is_finite(bc_sicd(j)) .and. bc_sicd(j) > 0) cd_inlet = dble(bc_sicd(j))
       end if
     end do
     br_width_eff = max(10.0d0, dble(w_wid))
+    if (reach%standard_pressure) br_width_eff=max(0.d0,dble(w_wid))
 
-    ! Subtract pier width footprint roughly from bridge low-chord area if piers present
-    do j = 1, n_pr
-      if (pr_sid(j) == sid0 .and. pr_cnt(j) >= 1 .and. pr_idx(j) + 1 <= n_pdat) then
-        br_width_eff = max(10.0d0, br_width_eff)
-      end if
+    ! Pier profiles may extend below ground. Only the portion within
+    ! the opening at this pier station displaces water.
+    foundation=1.d30
+    soffit=-1.d30
+    do j=1,n_pr
+      if (pr_sid(j)/=sid0 .or. n_op_pts<2) cycle
+      station=dble(pr_uss(j))
+      if (station<op_s(1) .or. station>op_s(n_op_pts)) cycle
+      call interp_1d_d(n_op_pts,op_s,op_z_bot,station,foundation(j))
+      call interp_1d_d(n_op_pts,op_s,op_z_top,station,soffit(j))
     end do
 
     n_ff = max(10, min(100, n_ff_in)) + 1
@@ -2220,14 +2281,25 @@ contains
     z_max_tw = dble(tw_max_in)
     if (.not. ieee_is_finite(z_max_tw) .or. z_max_tw <= z_min + 0.5d0) z_max_tw = z_max_hw
 
-    ! HDS-5 chart 8 applies to prismatic rectangular barrels with a
-    ! common inlet. A mixed crossing requires a shared headwater solution
-    ! and separate group flow allocation, so retain its existing method.
+    ! A roadway may have different barrel shapes in parallel. Evaluate
+    ! the rectangular group at the same approach energy as the other
+    ! barrels and the road, summing all flows before solving for stage.
+    compatible_barrels=.true.
+    do j=1,n_cu
+      if (cu_sid(j)/=sid0.or.cu_shp(j)/=1) cycle
+      if (cu_bar(j)<1.or.cu_cht(j)/=1.or.cu_scl(j)/=1) compatible_barrels=.false.
+      if (cu_mt(j)/=cu_mb(j).or..not.(min(cu_rise(j),cu_len(j),cu_mt(j))>0.0)) compatible_barrels=.false.
+      if (.not.(min(cu_ent(j),cu_ext(j))>=0.0)) compatible_barrels=.false.
+      if (.not.ieee_is_finite(cu_usi(j)).or..not.ieee_is_finite(cu_dsi(j))) compatible_barrels=.false.
+    end do
     box_id = 0
-    if (index(st_type, 'Culvert') == 1 .and. count(cu_sid(1:n_cu) == sid0) == 1) then
+    if (index(st_type, 'Culvert') == 1 .and. any(cu_sid(1:n_cu)==sid0)) then
       do j = 1, n_cu
         if (cu_sid(j) /= sid0) cycle
         if (cu_shp(j) /= 2 .or. cu_cht(j) /= 8) cycle
+        if (.not. compatible_barrels) cycle
+        if (count(cu_sid(1:n_cu)==sid0 .and. cu_shp(1:n_cu)==2) /= 1) cycle
+        if (any(cu_sid(1:n_cu)==sid0 .and. cu_shp(1:n_cu)/=2 .and. cu_shp(1:n_cu)/=1)) cycle
         if (cu_scl(j) < 1 .or. cu_scl(j) > 3 .or. cu_bar(j) < 1) cycle
         if (.not. (min(cu_rise(j),cu_span(j),cu_len(j),cu_mt(j)) > 0.0)) cycle
         if (.not. (min(cu_ent(j),cu_ext(j)) >= 0.0)) cycle
@@ -2246,7 +2318,7 @@ contains
         z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
         n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
         n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl)
+        n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl, foundation, soffit, reach)
     end if
     qmax_use = max(qmax_use, 10.0d0)
 
@@ -2256,6 +2328,10 @@ contains
     if (box_id > 0) then
       j = box_id
       q_bank = cu_bar(j)*dble(cu_rise(j))*dble(cu_span(j))*sqrt(g*dble(cu_rise(j)))
+      do j=1,n_cu
+        if (cu_sid(j)/=sid0.or.cu_shp(j)/=1) cycle
+        q_bank=q_bank+cu_bar(j)*(.25d0*acos(-1.d0))*dble(cu_rise(j))**2*sqrt(g*dble(cu_rise(j)))
+      end do
       if (q_bank >= qmax_use) q_bank = 0.d0
     end if
     n_curves = 1 + n_rc
@@ -2265,12 +2341,23 @@ contains
     ! Curve 1: Free Flow (0 .. qmax_use -> HW)
     info(1, 1) = n_tot
     info(2, 1) = n_ff
+    q_limit=0.d0
+    if (reach%standard_pressure .and. z_low_cord>z_min .and. z_low_cord<1.d20 .and. index(st_type,'Bridge')==1) then
+      q_limit = eval_struct_q(z_low_cord, z_min, sid0, st_type, g, knn, br_width_eff, &
+            np_us, us_s, us_z, us_n, np_ds, ds_s, ds_z, ds_n, &
+            n_op_pts, op_s, op_z_bot, op_z_top, n_w_pts, wr_s, wr_z, &
+            z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
+            n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
+            n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
+            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl, foundation, soffit, reach)
+    end if
     do k = 1, n_ff
       if (k == 1) then
         q_tgt = 0.0d0; hw_mid = z_min
       else
         q_tgt = structure_ordinate(k, n_ff, qmax_use, q_bank)
         hw_lo = z_min; hw_hi = z_max_hw + 20.0d0
+        if (q_limit>=q_tgt) hw_hi=z_low_cord
         do p = 1, 36
           hw_mid = 0.5d0 * (hw_lo + hw_hi)
           energy_hw=hw_mid
@@ -2281,7 +2368,7 @@ contains
             z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
             n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
             n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl)
+            n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .true., cd_inlet, box_id, cu_scl, foundation, soffit, reach, q_tgt)
           if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
         end do
         hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2298,12 +2385,23 @@ contains
       info(1, 1 + j) = n_tot
       info(2, 1 + j) = n_rc_pts
       max_sub_pts = max(max_sub_pts, n_rc_pts)
+      q_limit=0.d0
+      if (reach%standard_pressure .and. z_low_cord>max(z_min,tw_val) .and. z_low_cord<1.d20 .and. index(st_type,'Bridge')==1) then
+        q_limit = eval_struct_q(z_low_cord, tw_val, sid0, st_type, g, knn, br_width_eff, &
+              np_us, us_s, us_z, us_n, np_ds, ds_s, ds_z, ds_n, &
+              n_op_pts, op_s, op_z_bot, op_z_top, n_w_pts, wr_s, wr_z, &
+              z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
+              n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
+              n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
+              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet, box_id, cu_scl, foundation, soffit, reach)
+      end if
       do k = 1, n_rc_pts
         if (k == 1) then
           q_tgt = 0.0d0; hw_mid = tw_val
         else
           q_tgt = structure_ordinate(k, n_rc_pts, qmax_use, q_bank)
           hw_lo = tw_val; hw_hi = max(z_max_hw, tw_val) + 25.0d0
+          if (q_limit>=q_tgt) hw_hi=z_low_cord
           do p = 1, 36
             hw_mid = 0.5d0 * (hw_lo + hw_hi)
             energy_hw=hw_mid
@@ -2314,7 +2412,8 @@ contains
               z_low_cord, z_weir_min, dble(w_coef), dble(w_subm), cd_pres, ke_br, &
               n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
               n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet, box_id, cu_scl)
+              n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, .false., cd_inlet, box_id, &
+                  cu_scl, foundation, soffit, reach, q_tgt)
             if (q_calc < q_tgt) then; hw_lo = hw_mid; else; hw_hi = hw_mid; end if
           end do
           hw_mid = 0.5d0 * (hw_lo + hw_hi)
@@ -2579,7 +2678,13 @@ contains
       z_low_cord, z_weir_min, c_weir, max_subm, cd_pres, ke_br, &
       n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
       n_cu, cu_sid, cu_shp, cu_rise, cu_span, cu_len, cu_mt, cu_ent, cu_ext, cu_usi, cu_dsi, cu_bar, &
-      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free, inlet_coef, box_id, cu_scl)
+      n_gt, gt_sid, gt_wid, gt_ht, gt_inv, gt_oc, gt_open, is_free, inlet_coef, box_id, cu_scl, foundation, soffit, reach, target)
+    real(8), optional, intent(in) :: target
+    real(8) :: approach_energy
+    type(bridge_reach), optional, intent(in) :: reach
+    real(8) :: alpha_us,alpha_ds
+    real(8) :: rough, resistance, up_loss, down_loss, vt, vu, vd, kb
+    real(8), optional, intent(in) :: foundation(*),soffit(*)
     integer, optional, intent(in) :: box_id
     integer(c_int32_t), optional, intent(in) :: cu_scl(*)
     integer :: active_box
@@ -2592,19 +2697,22 @@ contains
     real(8), intent(in) :: us_s(*), us_z(*), us_n(*), ds_s(*), ds_z(*), ds_n(*), &
       op_s(*), op_z_bot(*), op_z_top(*), wr_s(*), wr_z(*)
     integer(c_int32_t), intent(in) :: pr_sid(*), pr_idx(*), pr_cnt(*), cu_sid(*), cu_shp(*), cu_bar(*), gt_sid(*), gt_open(*)
-    real(c_float), intent(in) :: pier_data(2,*), cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
+    real(c_float), intent(in) :: pier_data(2,*), cu_rise(*), cu_span(*), cu_len(*), cu_mt(*), &
+        cu_ent(*), cu_ext(*), cu_usi(*), cu_dsi(*), &
       gt_wid(*), gt_ht(*), gt_inv(*), gt_oc(*)
 
     real(8) :: q_op, q_weir, q_culv, q_gate, area_op, wp_op, tw_op, dh, h_sub, area_us, K_us, area_ds, K_ds
     real(8) :: sub_r, sub_f, area_c, h_c, tail, wp_c, tw_c, r_h, ke, kf, q_in, q_out
     real(8) :: z_bot_min, ws_lo, ws_hi, ws_c, ec, area_p, wp_p, tw_p
     integer :: i, j, nb, k_it
-    logical :: is_bridge
+    logical :: is_bridge,standard_pressure
 
     if (hw <= tw + 1.0d-9 .and. .not. is_free) then
       eval_struct_q = 0.0d0; return
     end if
 
+    standard_pressure=.false.
+    if (present(reach)) standard_pressure=reach%standard_pressure
     is_bridge = .false.
     if (len(st_type) >= 6) then
       if (st_type(1:6) == 'Bridge') is_bridge = .true.
@@ -2620,10 +2728,7 @@ contains
         ws_hi = min(hw, z_low_cord)
         do k_it = 1, 8
           ws_c = 0.5d0 * (ws_lo + ws_hi)
-          call integrate_br_opening(n_op_pts, op_s, op_z_bot, op_z_top, ws_c, area_op, wp_op, tw_op)
-          call calc_pier_blockage(ws_c, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, area_p, wp_p, tw_p)
-          area_op = max(0.0d0, area_op - area_p)
-          tw_op   = max(1.0d-3, tw_op - tw_p)
+          call wetted_opening(ws_c)
           ec = ws_c + area_op / (2.0d0 * tw_op)
           if (ec < hw) then; ws_lo = ws_c; else; ws_hi = ws_c; end if
         end do
@@ -2631,11 +2736,7 @@ contains
       else
         ws_c = min(hw, z_low_cord)
       end if
-      call integrate_br_opening(n_op_pts, op_s, op_z_bot, op_z_top, ws_c, area_op, wp_op, tw_op)
-      call calc_pier_blockage(ws_c, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, area_p, wp_p, tw_p)
-      area_op = max(0.0d0, area_op - area_p)
-      wp_op   = wp_op + wp_p
-      tw_op   = max(1.0d-3, tw_op - tw_p)
+      call wetted_opening(ws_c)
 
       if (area_op > 1.0d-6) then
         if (hw <= z_low_cord .or. z_low_cord > 1.0d20) then
@@ -2657,8 +2758,40 @@ contains
           end if
         end if
       end if
+      if (standard_pressure.and.area_op>1.d-6) then
+        call bridge_section(np_us,us_s,us_z,us_n,knn,hw,reach,1,area_us,K_us,alpha_us)
+        if (.not.is_free .and. tw>=z_low_cord .and. area_us>0.d0) then
+          ! Fully submerged bridge. Use the active approach area to convert
+          ! stage to total head at the inlet. Overtopping has its own flow.
+          vu=1.d0/(2.d0*g*area_us**2)
+          resistance=1.d0/(2.d0*g*(cd_pres*area_op)**2)-vu
+          if (resistance>0.d0) then
+            q_op=sqrt(max(0.d0,hw-tw)/resistance)
+            if (present(target)) then
+              ! Both flow paths share the approach velocity head at the
+              ! total flow being inverted, including any surface overflow.
+              approach_energy=hw+target**2*vu
+              q_op=cd_pres*area_op*sqrt(2.d0*g*max(0.d0,approach_energy-tw))
+            end if
+          end if
+        end if
+        if (.not.is_free .and. hw<=z_low_cord) then
+          call bridge_section(np_ds,ds_s,ds_z,ds_n,knn,tw,reach,2,area_ds,K_ds,alpha_ds)
+          if (min(K_us,K_ds,wp_op)>1.d-6) then
+            rough=max(.005d0,us_n(minloc(us_z(1:np_us),dim=1)))
+            kb=knn*area_op*(area_op/wp_op)**(2.d0/3.d0)/rough
+            vt=1.d0/(2.d0*g*area_op**2)
+            vu=alpha_us/(2.d0*g*area_us**2)
+            vd=alpha_ds/(2.d0*g*area_ds**2)
+            up_loss=reach%contraction*abs(vt-vu)+4.d0*reach%us/(K_us+kb)**2
+            down_loss=reach%expansion*abs(vt-vd)+4.d0*reach%ds/(K_ds+kb)**2
+            resistance=vd-vu+up_loss+max(0.d0,w_eff)/kb**2+down_loss
+            if (resistance>0.d0) q_op=sqrt((hw-tw)/resistance)
+          end if
+        end if
+      end if
       ! Bound flow by upstream/downstream XS conveyance when XS profiles available
-      if (np_us >= 2 .and. np_ds >= 2) then
+      if (.not.standard_pressure .and. np_us >= 2 .and. np_ds >= 2) then
         call eval_xs_geom(np_us, us_s, us_z, us_n, knn, hw, area_us, K_us)
         if (.not. is_free) then
           call eval_xs_geom(np_ds, ds_s, ds_z, ds_n, knn, tw, area_ds, K_ds)
@@ -2681,7 +2814,7 @@ contains
     q_weir = 0.0d0
     if (n_w_pts >= 2 .and. hw > z_weir_min) then
       do i = 1, n_w_pts - 1
-        if (active_box > 0) then
+        if (active_box > 0 .and. count(cu_sid(1:n_cu)==sid0)==1) then
           call culvert_weir_seg(wr_s(i), wr_z(i), wr_s(i+1), wr_z(i+1), hw, tw, c_weir, max_subm, is_free, h_sub)
         else
           call eval_weir_seg(wr_s(i), wr_z(i), wr_s(i+1), wr_z(i+1), hw, tw, c_weir, max_subm, is_free, h_sub)
@@ -2724,6 +2857,16 @@ contains
       dh = merge(max(0.0d0, hw - max(dble(cu_dsi(j)) + 0.5d0*min(h_c,dble(cu_rise(j))), dble(cu_usi(j)))), &
                  max(0.0d0, hw - max(tw, dble(cu_dsi(j)) + 0.5d0*min(h_c,dble(cu_rise(j))))), is_free)
       q_out = area_c * sqrt(2.0d0 * g * dh / max(1.0d0 + ke + kf, 1.0d-3))
+      ! When discharge is into tailwater, the specified exit loss already
+      ! accounts for the barrel velocity head. Keep the free-outlet bound.
+      if (active_box>0 .and. cu_shp(j)==1 .and. .not.is_free) then
+        tail=max(tw-dble(cu_dsi(j)),0.d0)
+        if (tail>0.5d0*min(h_c,dble(cu_rise(j)))) then
+          q_out=area_c*sqrt(2.d0*g*dh/max(ke+kf,1.d-3))
+          dh=max(0.d0,hw-dble(cu_dsi(j))-.5d0*min(h_c,dble(cu_rise(j))))
+          q_out=min(q_out,area_c*sqrt(2.d0*g*dh/(1.d0+dble(cu_ent(j))+kf)))
+        end if
+      end if
       q_culv = q_culv + dble(nb) * min(q_in, q_out)
     end do
 
@@ -2739,29 +2882,52 @@ contains
     end do
 
     eval_struct_q = q_op + q_weir + q_culv + q_gate
+  contains
+    subroutine wetted_opening(stage)
+      real(8), intent(in) :: stage
+      if (standard_pressure) then
+        call integrate_wet_opening(n_op_pts, op_s, op_z_bot, op_z_top, stage, area_op, wp_op, tw_op)
+        call calc_pier_blockage(stage, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, &
+            area_p, wp_p, tw_p, foundation, soffit)
+      else
+        call integrate_br_opening(n_op_pts, op_s, op_z_bot, op_z_top, stage, area_op, wp_op, tw_op)
+        call calc_pier_blockage(stage, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, area_p, wp_p, tw_p)
+      end if
+      area_op = max(0.0d0, area_op - area_p)
+      wp_op   = wp_op + wp_p
+      tw_op   = max(1.0d-3, tw_op - tw_p)
+    end subroutine wetted_opening
   end function eval_struct_q
 
   !> Integrate submerged pier blockage area, added wetted perimeter, and top width
   !> for all piers attached to structure index `sid0` at water surface `ws`.
-  subroutine calc_pier_blockage(ws, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, area_p, wp_p, tw_p)
+  subroutine calc_pier_blockage(ws, sid0, n_pr, pr_sid, pr_idx, pr_cnt, n_pdat, pier_data, area_p, wp_p, tw_p, foundation, soffit)
+    real(8), optional, intent(in) :: foundation(*),soffit(*)
     real(8), intent(in) :: ws
     integer, intent(in) :: sid0, n_pr, n_pdat
     integer(c_int32_t), intent(in) :: pr_sid(*), pr_idx(*), pr_cnt(*)
     real(c_float), intent(in) :: pier_data(2,*)
     real(8), intent(out) :: area_p, wp_p, tw_p
     integer :: j, k, i0, cnt
-    real(8) :: z0, z1, w0, w1, za, zb, wa, wb
+    real(8) :: z0, z1, w0, w1, za, zb, wa, wb, floor_z, top_z
     area_p = 0.0d0; wp_p = 0.0d0; tw_p = 0.0d0
     do j = 1, n_pr
       if (pr_sid(j) /= sid0) cycle
       i0 = pr_idx(j) + 1; cnt = pr_cnt(j)
       if (cnt < 2 .or. i0 < 1 .or. i0 + cnt - 1 > n_pdat) cycle
-      w0 = dble(pier_data(1, i0)); z0 = dble(pier_data(2, i0))
-      if (ws > z0) tw_p = tw_p + w0
+      floor_z=-1.d30
+      top_z=ws
+      if (present(foundation)) then
+        floor_z=foundation(j)
+      else
+        if (ws>dble(pier_data(2,i0))) tw_p=tw_p+dble(pier_data(1,i0))
+      end if
+      if (present(soffit)) top_z=min(top_z,soffit(j))
+      if (top_z<=floor_z) cycle
       do k = 1, cnt - 1
         w0 = dble(pier_data(1, i0 + k - 1)); z0 = dble(pier_data(2, i0 + k - 1))
         w1 = dble(pier_data(1, i0 + k));     z1 = dble(pier_data(2, i0 + k))
-        za = min(z0, z1); zb = min(ws, max(z0, z1))
+        za = max(floor_z,min(z0,z1)); zb = min(top_z,max(z0,z1))
         if (zb > za + 1.0d-9) then
           if (abs(z1 - z0) > 1.0d-9) then
             wa = w0 + (w1 - w0) * (za - z0) / (z1 - z0)
@@ -2769,6 +2935,7 @@ contains
           else
             wa = w0; wb = w1
           end if
+          if (present(foundation).and.zb==top_z) tw_p=tw_p+wb
           area_p = area_p + 0.5d0 * (wa + wb) * (zb - za)
           wp_p = wp_p + 2.0d0 * (zb - za)
         end if
@@ -2799,7 +2966,121 @@ contains
     end do
   end subroutine integrate_br_opening
 
+
+
+  !> Integrate bridge opening flow area, wetted perimeter, and top width between
+  !> bottom bed profile `zb` and low-chord ceiling `zt` at stage `ws`.
+  subroutine integrate_wet_opening(n, s, zb, zt, ws, area_v, wp_v, tw_v)
+    integer, intent(in) :: n
+    real(8), intent(in) :: s(n), zb(n), zt(n), ws
+    real(8), intent(out) :: area_v, wp_v, tw_v
+    integer :: i, j, pieces
+    real(8) :: dx, f(3), a, b, h0, h1, frac, slope
+    area_v = 0.d0; wp_v = 0.d0; tw_v = 0.d0
+    do i=1,n-1
+      dx=abs(s(i+1)-s(i))
+      if (dx<=1.d-9) cycle
+      ! On each side of a water/soffit intersection the net depth is
+      ! affine. Only integrate the portion above the bed.
+      f(1)=0.d0; f(2)=1.d0; pieces=1
+      if (ws>min(zt(i),zt(i+1)) .and. ws<max(zt(i),zt(i+1))) then
+        f(2)=(ws-zt(i))/(zt(i+1)-zt(i))
+        f(3)=1.d0; pieces=2
+      end if
+      slope=hypot(dx,zb(i+1)-zb(i))
+      do j=1,pieces
+        a=f(j); b=f(j+1)
+        h0=min(ws,(1.d0-a)*zt(i)+a*zt(i+1))-((1.d0-a)*zb(i)+a*zb(i+1))
+        h1=min(ws,(1.d0-b)*zt(i)+b*zt(i+1))-((1.d0-b)*zb(i)+b*zb(i+1))
+        if (max(h0,h1)<=0.d0) cycle
+        frac=b-a
+        if (min(h0,h1)<0.d0) frac=frac*max(h0,h1)/abs(h1-h0)
+        area_v=area_v+.5d0*frac*dx*(max(0.d0,h0)+max(0.d0,h1))
+        wp_v=wp_v+slope*frac
+        tw_v=tw_v+dx*frac
+      end do
+    end do
+  end subroutine integrate_wet_opening
+
   !> Evaluate wetted area and Manning conveyance for a station-elevation profile.
+  ! Active subsections at the approach and exit. Combine velocities using
+  ! discharge fractions, and do not smear an ineffective block across stages.
+  subroutine bridge_section(n,s,z,mn,knn,ws,reach,side,area,convey,alpha)
+    integer,intent(in) :: n,side
+    real(8),intent(in) :: s(n),z(n),mn(n),knn,ws
+    type(bridge_reach),intent(in) :: reach
+    real(8),intent(out) :: area,convey,alpha
+    real(8) :: aa(3),kk(3),perim,az,cut(36),x0,x1,dx,h0,h1,f,midpoint,rough,frac,radius
+    integer :: i,j,k,zone,previous,ncut
+    logical :: blocked
+    aa=0.d0;kk=0.d0;az=0.d0;perim=0.d0;previous=0;rough=1.d0
+    do i=1,n-1
+      if (s(i+1)<=s(i)) cycle
+      cut(1:2)=s(i:i+1);ncut=2
+      call split(reach%lb(side));call split(reach%rb(side))
+      do j=1,reach%count(side)
+        if (ws>reach%trigger(j,side).and..not.reach%permanent(j,side)) cycle
+        call split(reach%left(j,side));call split(reach%right(j,side))
+      end do
+      do k=1,ncut-1
+        x0=cut(k);x1=cut(k+1);dx=x1-x0
+        midpoint=.5d0*(x0+x1)
+        if (dx<=0.d0) cycle
+        blocked=.false.
+        do j=1,reach%count(side)
+          if (ws>reach%trigger(j,side).and..not.reach%permanent(j,side)) cycle
+          if (midpoint>=reach%left(j,side).and.midpoint<=reach%right(j,side)) blocked=.true.
+        end do
+        if (blocked) cycle
+        zone=2
+        if (midpoint<reach%lb(side)) zone=1
+        if (midpoint>reach%rb(side)) zone=3
+        if (zone/=previous.or.abs(mn(i)-rough)>1.d-10) then
+          call flush_zone()
+          rough=max(.005d0,mn(i));previous=zone
+        end if
+        f=(z(i+1)-z(i))/(s(i+1)-s(i))
+        h0=ws-z(i)-f*(x0-s(i));h1=ws-z(i)-f*(x1-s(i))
+        if (max(h0,h1)<=0.d0) cycle
+        frac=1.d0
+        if (min(h0,h1)<0.d0) frac=max(h0,h1)/abs(h1-h0)
+        az=az+.5d0*dx*frac*(max(0.d0,h0)+max(0.d0,h1))
+        perim=perim+hypot(dx,dx*f)*frac
+      end do
+    end do
+    call flush_zone()
+    area=sum(aa);convey=sum(kk);alpha=1.d0
+    if (convey>1.d-12) then
+      alpha=0.d0
+      do j=1,3
+        if (aa(j)>1.d-12) alpha=alpha+(kk(j)/convey)**3*(area/aa(j))**2
+      end do
+      alpha=max(1.d0,alpha)
+    end if
+  contains
+    subroutine split(x)
+      real(8),intent(in):: x
+      integer :: l
+      if (x<=cut(1).or.x>=cut(ncut)) return
+      do l=2,ncut
+        if (x==cut(l)) return
+        if (x<cut(l)) then
+          cut(l+1:ncut+1)=cut(l:ncut)
+          ncut=ncut+1;cut(l)=x
+          return
+        end if
+      end do
+    end subroutine
+    subroutine flush_zone()
+      if (az>0.d0.and.perim>0.d0.and.previous>0) then
+        radius=az/perim
+        aa(previous)=aa(previous)+az
+        kk(previous)=kk(previous)+knn*az*radius**(2.d0/3.d0)/rough
+      end if
+      az=0.d0;perim=0.d0
+    end subroutine
+  end subroutine bridge_section
+
   subroutine eval_xs_geom(n, s, z, mn, knn, ws, area_v, K_v)
     integer, intent(in) :: n
     real(8), intent(in) :: s(n), z(n), mn(n), knn, ws

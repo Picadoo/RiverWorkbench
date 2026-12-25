@@ -1603,7 +1603,8 @@ contains
 
     if (n_xs_in <= 0) then
       call run_missing_structure_htabs(fid_in, is_si_in, MAX_X, 0, x_xs_riv, x_xs_rch, x_xs_rs, &
-          x_nse, x_se_sta, x_se_elv, x_mn_sta, x_mn_val, 0, x_rcf_node)
+          x_nse, x_se_sta, x_se_elv, x_mn_sta, x_mn_val, x_nmn, 0, x_rcf_node, x_ct, x_ex, x_lc, &
+              x_nin, x_in_l, x_in_r, x_in_el, x_in_perm, x_lb, x_rb)
       write(*, '(A)') 'NOTE: No 1D cross sections found.'
       return
     end if
@@ -2896,7 +2897,8 @@ contains
       end if
     end do
     call run_missing_structure_htabs(fid_in, is_si_in, MAX_X, x_nxs, x_xs_riv, x_xs_rch, x_xs_rs, &
-        x_nse, x_se_sta, x_se_elv, x_mn_sta, x_mn_val, x_nrcf, x_rcf_node)
+        x_nse, x_se_sta, x_se_elv, x_mn_sta, x_mn_val, x_nmn, x_nrcf, x_rcf_node, x_ct, x_ex, &
+            x_lc, x_nin, x_in_l, x_in_r, x_in_el, x_in_perm, x_lb, x_rb)
     deallocate(sk_cols_cur, sk_cols_prev, sk_icsp_buf, sk_icidx_buf, sa_last_xs, lat_from_xs, lat_to_sa, conn_sa)
     deallocate(x_rcf_node, x_rcf_ninfo, x_rcf_info, x_rcf_nvals, x_rcf_vals, xsec_top_cnt, xsec_max_el)
     deallocate(st_snn, st_type, st_grp, st_ustype, st_dstype, st_ussa, st_dssa)

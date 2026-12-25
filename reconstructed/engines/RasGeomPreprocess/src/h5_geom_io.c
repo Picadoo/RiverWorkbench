@@ -1247,7 +1247,7 @@ int32_t gp_h5_read_struct_full(
     int32_t *culv_grps, int32_t *gate_grps,
     int32_t *htab_ff_pts, int32_t *htab_rc_cnt, int32_t *htab_rc_pts,
     float *htab_hw_max, float *htab_tw_max, float *htab_max_flow,
-    float *br_contr, float *br_expan, int32_t *use_override_htab,
+    float *br_contr, float *br_expan, int32_t *use_override_htab, int32_t *pressure_eg,
     float *us_lb, float *us_rb, float *ds_lb, float *ds_rb,
     float *us_ineff_ls, float *us_ineff_le, float *us_ineff_rs, float *us_ineff_re,
     float *ds_ineff_ls, float *ds_ineff_le, float *ds_ineff_rs, float *ds_ineff_re
@@ -1294,6 +1294,7 @@ int32_t gp_h5_read_struct_full(
         br_contr[i]          = (float)read_comp_double(tid, r, "BR Contraction", 0.1);
         br_expan[i]          = (float)read_comp_double(tid, r, "BR Expansion", 0.3);
         use_override_htab[i] = read_comp_i32(tid, r, "Use Override HTabIBCurves", 0);
+        pressure_eg[i] = read_comp_i32(tid, r, "Use EG for Pressure Criteria", -1);
         us_lb[i]             = (float)read_comp_double(tid, r, "BR US Left Bank", -1.0);
         us_rb[i]             = (float)read_comp_double(tid, r, "BR US Right Bank", -1.0);
         ds_lb[i]             = (float)read_comp_double(tid, r, "BR DS Left Bank", -1.0);
